@@ -314,6 +314,7 @@ typedef struct {
 
     gboolean a_retrans, a_fast, a_spurious, a_zero_window, a_lost, a_ack_lost;
     gboolean a_dup_ack, a_ooo, a_window_full, a_keep_alive, a_duplicate_packet;
+    gdouble  ack_rtt_ms;  gboolean ack_rtt_found;   /* tcp.analysis.ack_rtt */
 
     comm_pair_t *pair;          /* where expert items are recorded                 */
     guint32  frame_num;
@@ -531,6 +532,12 @@ static void pc_walk_packet_tree(proto_node *node, pc_pkt_ctx_t *ctx, int depth)
                         ctx->srcport = fvalue_get_uinteger(PC_FI_VALUE(fi));
                     } else if (strcmp(f, "dstport") == 0) {
                         ctx->dstport = fvalue_get_uinteger(PC_FI_VALUE(fi));
+                    } else if (strcmp(f, "analysis.ack_rtt") == 0) {
+                        const nstime_t *t = fvalue_get_time(PC_FI_VALUE(fi));
+                        if (t && !ctx->ack_rtt_found) {
+                            gdouble ms = ((gdouble)t->secs + (gdouble)t->nsecs / 1e9) * 1000.0;
+                            if (ms > 0.0) { ctx->ack_rtt_ms = ms; ctx->ack_rtt_found = TRUE; }
+                        }
                     } else {
                         pc_note_analysis_flag(ab, ctx);
                     }
@@ -592,6 +599,13 @@ static void pc_account_tcp_segment(tap_data_t *tap_data, comm_pair_t *pair,
     if (ctx->a_ooo)          pair->tcpq_out_of_order++;
     if (ctx->a_window_full)  pair->tcpq_window_full++;
     if (ctx->a_keep_alive)   pair->tcpq_keep_alive++;
+    if (ctx->ack_rtt_found) {                 /* ACK RTT samples (same data the dialog used to re-dissect for) */
+        gdouble ms = ctx->ack_rtt_ms;
+        if (pair->tcpq_ack_rtt_count == 0 || ms < pair->tcpq_ack_rtt_min_ms) pair->tcpq_ack_rtt_min_ms = ms;
+        if (ms > pair->tcpq_ack_rtt_max_ms) pair->tcpq_ack_rtt_max_ms = ms;
+        pair->tcpq_ack_rtt_sum_ms += ms;
+        pair->tcpq_ack_rtt_count++;
+    }
 
     /* Per-stream state (needs tcp.stream; absent for e.g. ICMP-quoted TCP) */
     pc_tcp_stream_t *s = NULL;

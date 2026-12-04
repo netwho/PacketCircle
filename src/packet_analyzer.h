@@ -149,6 +149,10 @@ typedef struct _comm_pair {
     guint32  tcpq_zero_window;        /* tcp.analysis.zero_window (excludes RST/SYN)       */
     guint32  tcpq_keep_alive;         /* tcp.analysis.keep_alive                           */
     gdouble  tcpq_hs_rtt_min_ms;      /* lowest SYN -> SYN/ACK time over streams, < 0 = none */
+    gdouble  tcpq_ack_rtt_min_ms;     /* tcp.analysis.ack_rtt samples, collected in the main pass */
+    gdouble  tcpq_ack_rtt_max_ms;
+    gdouble  tcpq_ack_rtt_sum_ms;
+    guint32  tcpq_ack_rtt_count;
 } comm_pair_t;
 
 /* ── Expert info ─────────────────────────────────────────────────────────── */

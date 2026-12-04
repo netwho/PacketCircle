@@ -89,7 +89,7 @@
 extern "C" void* extract_capture_file(capture_file *cf, void *user_data);
 
 /* ── Plugin version — single source of truth ───────────────────────────── */
-static constexpr char PC_VERSION[] = "v.0.5.4";
+static constexpr char PC_VERSION[] = "v.0.6.0";
 
 /* ------------------------------------------------------------------ */
 /* Theme detection: uses the same logic as Wireshark's ColorUtils::   */
@@ -9532,33 +9532,18 @@ void ConnectionPopup::setGraphScores(qreal healthScore, qreal anomalyScore,
     m_rttMin = m_rttAvg = m_rttMax = -1.0;
     m_fwdBps = m_revBps = 0.0;
 
-    if (m_pair && m_pair->has_tcp && m_pair->dst_ports) {
-        capture_file *cfm = (capture_file *)plugin_if_get_capture_file(
-            extract_capture_file, NULL);
-        if (cfm) {
-            quint16 topTcpPort = 0;
-            guint64 topTcpCount = 0;
-            GHashTableIter rpit; gpointer rpk, rpv;
-            g_hash_table_iter_init(&rpit, m_pair->dst_ports);
-            while (g_hash_table_iter_next(&rpit, &rpk, &rpv)) {
-                port_stats_t *ps = (port_stats_t *)rpv;
-                if (ps && ps->is_tcp && ps->count > topTcpCount) {
-                    topTcpCount = ps->count;
-                    topTcpPort  = (quint16)GPOINTER_TO_UINT(rpk);
-                }
-            }
-            if (topTcpPort > 0) {
-                tcp_stat_info_t *ti = packet_analyzer_extract_tcp_stat_info(
-                    cfm, m_pair->src_addr, m_pair->dst_addr, topTcpPort,
-                    m_pair->is_mac ? TRUE : FALSE);
-                if (ti && ti->found && ti->rtt_count > 0) {
-                    m_rttMin = ti->rtt_min_ms;
-                    m_rttAvg = ti->rtt_sum_ms / (qreal)ti->rtt_count;
-                    m_rttMax = ti->rtt_max_ms;
-                }
-                packet_analyzer_free_tcp_stat_info(ti);
-            }
+    /* ACK RTT comes from the main analysis pass (no per-dialog re-dissection) */
+    {
+        guint32 n = 0; gdouble sum = 0.0, mn = 0.0, mx = 0.0;
+        const comm_pair_t *ps[2] = { m_pair, m_reversePair };
+        for (int i = 0; i < 2; i++) {
+            const comm_pair_t *p = ps[i];
+            if (!p || p->tcpq_ack_rtt_count == 0) continue;
+            if (n == 0 || p->tcpq_ack_rtt_min_ms < mn) mn = p->tcpq_ack_rtt_min_ms;
+            if (p->tcpq_ack_rtt_max_ms > mx) mx = p->tcpq_ack_rtt_max_ms;
+            sum += p->tcpq_ack_rtt_sum_ms; n += p->tcpq_ack_rtt_count;
         }
+        if (n > 0) { m_rttMin = mn; m_rttAvg = sum / (qreal)n; m_rttMax = mx; }
     }
     if (m_rttAvg < 0.0 && responseTimeMs >= 0.0)
         m_rttAvg = responseTimeMs;

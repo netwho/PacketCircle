@@ -2,7 +2,7 @@
 
 All notable changes to PacketCircle will be documented in this file.
 
-## [Unreleased] — Wireshark 5.0 support, TCP Quality score, Expert Info
+## [0.6.0] - 2026-12-04 — Wireshark 5.0 support, TCP Quality score, Expert Info
 
 ### Wireshark 5.0
 - Builds as a **UI plugin** on Wireshark 5.x (plugin_if moved to libuiqt_plugin); still an epan plugin on 4.x.
@@ -32,6 +32,11 @@ All notable changes to PacketCircle will be documented in this file.
 
 ### Other
 - Fixed possibly-uninitialised `has_filter` / `filtered_count` on the error path of the analysis.
+
+### Performance
+- Opening a connection or Score dialog no longer re-dissects the whole capture: ACK round-trip times
+  (`tcp.analysis.ack_rtt`) are collected during the main analysis pass. RTT now covers all TCP traffic
+  between the two hosts instead of only the busiest port.
 
 ## [0.5.4] - 2026-06-02
 
