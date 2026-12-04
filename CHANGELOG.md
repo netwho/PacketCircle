@@ -2,6 +2,37 @@
 
 All notable changes to PacketCircle will be documented in this file.
 
+## [Unreleased] — Wireshark 5.0 support, TCP Quality score, Expert Info
+
+### Wireshark 5.0
+- Builds as a **UI plugin** on Wireshark 5.x (plugin_if moved to libuiqt_plugin); still an epan plugin on 4.x.
+  Install folder on 5.x: `plugins/5-0/ui/` (macOS) / `plugins/5.0/ui/` (Linux, Windows).
+- Fixed: 4.6 API checks used `VERSION_MINOR >= 6`, which selected pre-4.6 code on 5.0.
+- `tvb_get_guint8` (removed in 5.0) replaced; Qt 6 is the default (5.0 dropped Qt 5 and `USE_qt6`).
+
+### TCP Quality score (replaces the heuristic "TCP Health")
+- 0–100 score per connection (both directions) from Wireshark's TCP analysis:
+  100 minus abrupt reset (−40), endpoint retransmission rate (−2.5 per 1 %, max −40),
+  zero-window events (−4 each, max −25), SYN→SYN/ACK time (>100/200/500 ms: −5/−15/−30).
+  Grades: Excellent 80+, Good 60+, Fair 40+, Poor.
+- Retransmissions are classified: endpoint retransmission (same SEQ, new IP ID),
+  capture duplicate (same SEQ and same IP ID — SPAN/tap artefact, not penalised),
+  spurious. Gap-filling segments that Wireshark labels "retransmission" are shown but not penalised.
+- Resets classified as refused / abrupt / web teardown (HTTP(S) RST after the response, not penalised);
+  unanswered SYNs and unexpected FINs counted.
+- Score dialog (Score button, now available in Circle, Table and Graph view) shows every penalty,
+  how it is calculated and all TCP analysis counters.
+- RST/SYN segments with window 0 no longer count as zero-window stalls in the TCP Window view.
+
+### Wireshark Expert Info
+- Expert items (error / warning / note / chat) collected per connection from the packet tree.
+- New Graph edge colour **Expert Info** (worst severity); tooltips list the top messages.
+- Score dialog lists expert messages by severity and count with a short explanation of common
+  ones, and a link that applies a display filter for the connection's expert packets.
+
+### Other
+- Fixed possibly-uninitialised `has_filter` / `filtered_count` on the error path of the analysis.
+
 ## [0.5.4] - 2026-06-02
 
 UI refresh — the plugin's chrome now matches its Wireshark host and reads as one

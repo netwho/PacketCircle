@@ -193,6 +193,23 @@ private:
     guint32 m_zeroWinCount    = 0;
     gdouble m_zeroWinMaxDurMs = 0.0;
 
+    /* TCP quality + Wireshark expert info, pre-computed in setGraphScores() */
+    pc_tcp_quality_t m_quality {};
+    guint32 m_expertCounts[PC_EXPERT_SEV_COUNT] = {0, 0, 0, 0, 0};
+    struct ExpertRow {
+        int     sev;        /* pc_expert_sev_t */
+        guint32 count;
+        guint32 firstFrame;
+        QString key;        /* expert field, or "msg:…" */
+        QString summary;
+        QString group;
+        QString meaning;    /* empty when no guide */
+        QString harmless;
+    };
+    QList<ExpertRow> m_expertRows;
+    int     m_expertRowsOmitted = 0;
+    QString m_expertFilter;   /* display filter: this connection's expert packets */
+
     /* Per-row data (with per-port protocol information) — IP mode */
     struct RowData {
         QString protocol;  /* "TCP", "UDP", or "TCP+UDP" */

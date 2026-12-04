@@ -68,7 +68,8 @@ public:
         COLOR_RESPONSE_TIME,     /**< Initial response delay: green=<5ms … red=>500ms */
         COLOR_THROUGHPUT,        /**< Bytes/sec: blue=minimal … red=very high */
         COLOR_HIGH_RISK,         /**< Risk: grey=safe / yellow=elevated / orange=high / red=critical / purple=VPN/TOR */
-        COLOR_TCP_WINDOW         /**< Window pressure: green=ok / yellow=mild / orange=constrained / red=zero-window stall */
+        COLOR_TCP_WINDOW,        /**< Window pressure: green=ok / yellow=mild / orange=constrained / red=zero-window stall */
+        COLOR_EXPERT             /**< Worst Wireshark expert severity: green=none/chat / yellow=note / orange=warning / red=error */
     };
 
     enum NodeColorMode {
@@ -386,7 +387,12 @@ private:
         QColor       color;
         qreal        opacity;
         bool         bidirectional;
-        qreal        healthScore;    /**< TCP health [0=unhealthy … 1=healthy], always computed */
+        qreal        healthScore;    /**< TCP quality [0 … 1] = score/100; 0.5 when not TCP      */
+        int          tcpScore;       /**< TCP quality score 0–100, −1 = no TCP segments          */
+        int          expertMaxSev;   /**< Highest pc_expert_sev_t over both directions, −1 = none */
+        guint32      expertErrors;   /**< Expert items: errors (both directions)                 */
+        guint32      expertWarnings; /**< Expert items: warnings                                 */
+        guint32      expertNotes;    /**< Expert items: notes                                    */
         qreal        anomalyScore;   /**< Anomaly level [0=normal … 1=anomalous], always computed */
         qreal        responseTimeMs; /**< Initial response delay in ms (−1 = unavailable)        */
         qreal        throughputBps;  /**< Bytes/sec over connection lifetime (0 = unavailable)   */

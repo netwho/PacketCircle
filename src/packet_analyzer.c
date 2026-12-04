@@ -147,6 +147,8 @@ static void free_comm_pair(gpointer data)
         /* Wi-Fi fields */
         g_free(pair->wifi_bssid);
         g_free(pair->wifi_ssid);
+        if (pair->expert_types)
+            g_hash_table_destroy(pair->expert_types);
         g_free(pair);
     }
 }
@@ -233,6 +235,9 @@ static comm_pair_t* get_or_create_pair(GHashTable *pairs_table, const gchar *src
         pair->tcp_zero_win_count      = 0;
         pair->tcp_zero_win_start      = 0.0;
         pair->tcp_zero_win_max_dur_ms = 0.0;
+        pair->expert_max_sev          = -1;     /* no expert info yet */
+        pair->expert_types            = NULL;
+        pair->tcpq_hs_rtt_min_ms      = -1.0;   /* no handshake measured yet */
         g_hash_table_insert(pairs_table, key, pair);
     } else {
         g_free(key);
@@ -265,32 +270,436 @@ typedef struct {
     GHashTable *protocols_table;
     gboolean use_mac;
     AnalysisMode mode;          /* Current analysis mode */
+    GHashTable *tcp_streams;    /* tcp.stream -> pc_tcp_stream_t*, for handshake RTT and
+                                 * RST / FIN / duplicate classification (NULL in Wi-Fi mode) */
 } tap_data_t;
 
-/* Recursive walker: finds tcp.window_size_value (or tcp.window_size as fallback).
- * Uses the same node->finfo / first_child / next traversal as walk_wifi_proto_tree
- * to avoid any quirks with the proto_tree_children_foreach API. */
-typedef struct { guint32 win; gboolean found; } tcp_win_ctx_t;
+/* ═══════════════════════════════════════════════════════════════════════
+ *  Per-packet TCP quality + expert info collection
+ *
+ *  One walk over the proto tree per packet collects:
+ *    - TCP header fields (window, flags, stream, seq, len, ports) and the
+ *      IPv4 Identification of the carrying IP header
+ *    - Wireshark's tcp.analysis.* flags
+ *    - every expert item (_ws.expert subtree): field, message, severity, group
+ *  Fields inside ICMP payloads (quoted IP/TCP headers) are ignored for TCP,
+ *  expert items there are still counted.
+ * ═══════════════════════════════════════════════════════════════════════ */
 
-static void find_tcp_win_node(proto_node *node, tcp_win_ctx_t *ctx, int depth)
+static void fill_label_compat(field_info *fi, gchar *buf);   /* defined below */
+
+#define PC_TCP_FLAG_FIN 0x01
+#define PC_TCP_FLAG_SYN 0x02
+#define PC_TCP_FLAG_RST 0x04
+#define PC_TCP_FLAG_ACK 0x10
+
+#define PC_MAX_EXPERT_TYPES_PER_PAIR 128   /* bound memory on pathological captures */
+#define PC_MAX_TCP_STREAMS           400000 /* beyond this, no new per-stream state  */
+#define PC_RECENT_SEGS               64     /* per direction: data/SYN segments for retransmission matching */
+#define PC_NO_IPID                   0xFFFFFFFFu
+
+typedef struct {
+    gboolean in_icmp;           /* inside an ICMP/ICMPv6 subtree                   */
+    gboolean tcp_seen;          /* entered the first "tcp" protocol node           */
+
+    guint32  last_ip_id;  gboolean last_ip_id_found;
+    guint32  ip_id;       gboolean ip_id_found;       /* IPv4 ID of the TCP segment */
+
+    guint32  win;         gboolean win_found;
+    guint32  flags;       gboolean flags_found;
+    guint32  stream;      gboolean stream_found;
+    guint32  seq;         gboolean seq_found;
+    guint32  len;
+    guint32  srcport, dstport;
+
+    gboolean a_retrans, a_fast, a_spurious, a_zero_window, a_lost, a_ack_lost;
+    gboolean a_dup_ack, a_ooo, a_window_full, a_keep_alive, a_duplicate_packet;
+
+    comm_pair_t *pair;          /* where expert items are recorded                 */
+    guint32  frame_num;
+    gboolean frame_has_expert;  /* at least one note / warning / error            */
+} pc_pkt_ctx_t;
+
+/* Per tcp.stream state */
+typedef struct {
+    gchar   *client_addr;        /* initiator address (pair addressing mode)       */
+    guint32  client_port;
+    gchar   *client_key;         /* "client->server" pairs_table key (SYN seen)    */
+    gboolean syn_seen, synack_seen;
+    gdouble  syn_ts;
+    guint64  payload[2];         /* [0] client->server, [1] server->client         */
+    guint32  recent_seq[2][PC_RECENT_SEGS];
+    guint32  recent_ipid[2][PC_RECENT_SEGS];
+    guint8   recent_pos[2], recent_n[2];
+} pc_tcp_stream_t;
+
+static void pc_tcp_stream_free(gpointer data)
 {
-    if (!node || ctx->found || depth > 40) return;
+    pc_tcp_stream_t *s = (pc_tcp_stream_t *)data;
+    if (!s) return;
+    g_free(s->client_addr);
+    g_free(s->client_key);
+    g_free(s);
+}
 
+static gboolean pc_is_web_port(guint32 port)
+{
+    return port == 80 || port == 443 || port == 8080 || port == 8443;
+}
+
+/* Wireshark PI_* severity -> pc_expert_sev_t */
+static gint pc_expert_sev_index(guint32 pi_sev)
+{
+    switch (pi_sev) {
+    case 0x00100000: return PC_EXPERT_SEV_COMMENT;  /* PI_COMMENT */
+    case 0x00200000: return PC_EXPERT_SEV_CHAT;     /* PI_CHAT    */
+    case 0x00400000: return PC_EXPERT_SEV_NOTE;     /* PI_NOTE    */
+    case 0x00600000: return PC_EXPERT_SEV_WARN;     /* PI_WARN    */
+    case 0x00800000: return PC_EXPERT_SEV_ERROR;    /* PI_ERROR   */
+    default:         return PC_EXPERT_SEV_NOTE;
+    }
+}
+
+static void pc_free_expert_type(gpointer data)
+{
+    pc_expert_type_t *t = (pc_expert_type_t *)data;
+    if (!t) return;
+    g_free(t->key);
+    g_free(t->summary);
+    g_free(t);
+}
+
+/* Messages without a dedicated expert field often embed numbers
+ * ("Previous segment(s) not captured (1448 bytes)"): fold digits so
+ * they collapse into one type. */
+static gchar *pc_expert_msg_key(const gchar *msg)
+{
+    GString *k = g_string_new("msg:");
+    int n = 0;
+    for (const gchar *p = msg; *p && n < 80; p++, n++) {
+        if (g_ascii_isdigit(*p)) {
+            if (k->len == 0 || k->str[k->len - 1] != '#')
+                g_string_append_c(k, '#');
+        } else {
+            g_string_append_c(k, *p);
+        }
+    }
+    return g_string_free(k, FALSE);
+}
+
+static void pc_record_expert(pc_pkt_ctx_t *ctx, const gchar *field_abbrev,
+                             const gchar *msg, guint32 pi_sev, guint32 pi_group)
+{
+    comm_pair_t *pair = ctx->pair;
+    if (!pair) return;
+
+    gint sev = pc_expert_sev_index(pi_sev);
+    pair->expert_count[sev]++;
+    if (sev > pair->expert_max_sev)
+        pair->expert_max_sev = sev;
+    if (sev >= PC_EXPERT_SEV_NOTE)
+        ctx->frame_has_expert = TRUE;
+
+    gchar *key = field_abbrev ? g_strdup(field_abbrev)
+                              : pc_expert_msg_key(msg ? msg : "");
+    if (!pair->expert_types)
+        pair->expert_types = g_hash_table_new_full(g_str_hash, g_str_equal,
+                                                   NULL, pc_free_expert_type);
+    pc_expert_type_t *t = (pc_expert_type_t *)g_hash_table_lookup(pair->expert_types, key);
+    if (!t) {
+        if (g_hash_table_size(pair->expert_types) >= PC_MAX_EXPERT_TYPES_PER_PAIR) {
+            g_free(key);
+            key = g_strdup("msg:(other expert messages)");
+            t = (pc_expert_type_t *)g_hash_table_lookup(pair->expert_types, key);
+        }
+    }
+    if (!t) {
+        t = g_new0(pc_expert_type_t, 1);
+        t->key         = key;
+        t->summary     = g_strdup(msg ? msg : "");
+        t->sev         = sev;
+        t->group       = pi_group;
+        t->first_frame = ctx->frame_num;
+        g_hash_table_insert(pair->expert_types, t->key, t);
+    } else {
+        g_free(key);
+        if (sev > t->sev) t->sev = sev;   /* same field can be raised by prefs */
+    }
+    t->count++;
+}
+
+/* Read one _ws.expert subtree: its children are the specific expert field
+ * (if any), _ws.expert.message, _ws.expert.severity and _ws.expert.group. */
+static void pc_read_expert_node(proto_node *expert_node, pc_pkt_ctx_t *ctx)
+{
+    const gchar *field = NULL;
+    gchar        msg[ITEM_LABEL_LENGTH] = "";
+    guint32      sev = 0, group = 0;
+
+    for (proto_node *c = expert_node->first_child; c; c = c->next) {
+        field_info *fi = c->finfo;
+        if (!fi || !fi->hfinfo || !fi->hfinfo->abbrev) continue;
+        const gchar *ab = fi->hfinfo->abbrev;
+        if (strcmp(ab, "_ws.expert.severity") == 0) {
+            sev = fvalue_get_uinteger(PC_FI_VALUE(fi));
+        } else if (strcmp(ab, "_ws.expert.group") == 0) {
+            group = fvalue_get_uinteger(PC_FI_VALUE(fi));
+        } else if (strcmp(ab, "_ws.expert.message") == 0) {
+            gchar label[ITEM_LABEL_LENGTH] = "";
+            fill_label_compat(fi, label);
+            const gchar *v = strstr(label, ": ");
+            g_strlcpy(msg, v ? v + 2 : label, sizeof msg);
+        } else if (strncmp(ab, "_ws.expert", 10) != 0 && strcmp(ab, "_ws.malformed") != 0) {
+            field = ab;   /* e.g. "tcp.analysis.lost_segment", "_ws.malformed.expert" */
+            if (msg[0] == '\0') {
+                gchar label[ITEM_LABEL_LENGTH] = "";
+                fill_label_compat(fi, label);
+                g_strlcpy(msg, label, sizeof msg);
+            }
+        }
+    }
+    pc_record_expert(ctx, field, msg, sev, group);
+}
+
+static void pc_note_analysis_flag(const gchar *ab, pc_pkt_ctx_t *ctx)
+{
+    if (strncmp(ab, "tcp.analysis.", 13) != 0) return;
+    const gchar *f = ab + 13;
+    if      (strcmp(f, "retransmission")          == 0) ctx->a_retrans          = TRUE;
+    else if (strcmp(f, "fast_retransmission")     == 0) ctx->a_fast             = TRUE;
+    else if (strcmp(f, "spurious_retransmission") == 0) ctx->a_spurious         = TRUE;
+    else if (strcmp(f, "zero_window")             == 0) ctx->a_zero_window      = TRUE;
+    else if (strcmp(f, "lost_segment")            == 0) ctx->a_lost             = TRUE;
+    else if (strcmp(f, "ack_lost_segment")        == 0) ctx->a_ack_lost         = TRUE;
+    else if (strcmp(f, "duplicate_ack")           == 0) ctx->a_dup_ack          = TRUE;
+    else if (strcmp(f, "out_of_order")            == 0) ctx->a_ooo              = TRUE;
+    else if (strcmp(f, "window_full")             == 0) ctx->a_window_full      = TRUE;
+    else if (strcmp(f, "keep_alive")              == 0) ctx->a_keep_alive       = TRUE;
+    else if (strcmp(f, "duplicate_packet")        == 0) ctx->a_duplicate_packet = TRUE;
+}
+
+static void pc_walk_packet_tree(proto_node *node, pc_pkt_ctx_t *ctx, int depth)
+{
+    if (!node || depth > 60) return;
+
+    gboolean entered_icmp = FALSE;
     field_info *fi = node->finfo;
     if (fi && fi->hfinfo && fi->hfinfo->abbrev) {
         const gchar *ab = fi->hfinfo->abbrev;
-        if (g_strcmp0(ab, "tcp.window_size_value") == 0 ||
-            g_strcmp0(ab, "tcp.window_size") == 0) {
-            ctx->win   = fvalue_get_uinteger(PC_FI_VALUE(fi));
-            ctx->found = TRUE;
+
+        if (ab[0] == '_' && strcmp(ab, "_ws.expert") == 0) {
+            pc_read_expert_node(node, ctx);
+            /* The specific field inside also names the TCP analysis flag; this
+             * keeps counting correct when the hf item itself is absent. */
+            for (proto_node *c = node->first_child; c; c = c->next)
+                if (c->finfo && c->finfo->hfinfo && c->finfo->hfinfo->abbrev)
+                    pc_note_analysis_flag(c->finfo->hfinfo->abbrev, ctx);
             return;
+        }
+        if (strcmp(ab, "icmp") == 0 || strcmp(ab, "icmpv6") == 0) {
+            if (!ctx->in_icmp) { ctx->in_icmp = TRUE; entered_icmp = TRUE; }
+        } else if (!ctx->in_icmp) {
+            if (ab[0] == 'i' && strcmp(ab, "ip.id") == 0) {
+                ctx->last_ip_id = fvalue_get_uinteger(PC_FI_VALUE(fi));
+                ctx->last_ip_id_found = TRUE;
+            } else if (ab[0] == 'i' && strcmp(ab, "ipv6") == 0) {
+                ctx->last_ip_id_found = FALSE;   /* no IPv4 ID for this segment */
+            } else if (ab[0] == 't' && strncmp(ab, "tcp", 3) == 0) {
+                if (ab[3] == '\0') {
+                    if (ctx->tcp_seen) return;   /* tunnelled 2nd TCP header: ignore */
+                    ctx->tcp_seen    = TRUE;
+                    ctx->ip_id       = ctx->last_ip_id;
+                    ctx->ip_id_found = ctx->last_ip_id_found;
+                } else if (ab[3] == '.') {
+                    const gchar *f = ab + 4;
+                    if (!ctx->win_found &&
+                        (strcmp(f, "window_size_value") == 0 || strcmp(f, "window_size") == 0)) {
+                        ctx->win = fvalue_get_uinteger(PC_FI_VALUE(fi));
+                        ctx->win_found = TRUE;
+                    } else if (!ctx->flags_found && strcmp(f, "flags") == 0) {
+                        ctx->flags = fvalue_get_uinteger(PC_FI_VALUE(fi));
+                        ctx->flags_found = TRUE;
+                    } else if (!ctx->stream_found && strcmp(f, "stream") == 0) {
+                        ctx->stream = fvalue_get_uinteger(PC_FI_VALUE(fi));
+                        ctx->stream_found = TRUE;
+                    } else if (!ctx->seq_found && strcmp(f, "seq") == 0) {
+                        ctx->seq = fvalue_get_uinteger(PC_FI_VALUE(fi));
+                        ctx->seq_found = TRUE;
+                    } else if (strcmp(f, "len") == 0) {
+                        ctx->len = fvalue_get_uinteger(PC_FI_VALUE(fi));
+                    } else if (strcmp(f, "srcport") == 0) {
+                        ctx->srcport = fvalue_get_uinteger(PC_FI_VALUE(fi));
+                    } else if (strcmp(f, "dstport") == 0) {
+                        ctx->dstport = fvalue_get_uinteger(PC_FI_VALUE(fi));
+                    } else {
+                        pc_note_analysis_flag(ab, ctx);
+                    }
+                }
+            }
         }
     }
 
-    for (proto_node *child = node->first_child; child; child = child->next) {
-        find_tcp_win_node(child, ctx, depth + 1);
-        if (ctx->found) return;
+    for (proto_node *child = node->first_child; child; child = child->next)
+        pc_walk_packet_tree(child, ctx, depth + 1);
+
+    if (entered_icmp) ctx->in_icmp = FALSE;
+}
+
+/* Look for an earlier data/SYN segment with the same SEQ in this direction.
+ * Returns 0 = none, 1 = seen with another (or unknown) IPv4 ID: the endpoint
+ * resent it, 2 = seen with the same IPv4 ID: the same datagram captured twice. */
+static int pc_match_prior_segment(const pc_tcp_stream_t *s, int dir, guint32 seq, guint32 ipid)
+{
+    int found = 0;
+    for (int i = 0; i < s->recent_n[dir]; i++) {
+        if (s->recent_seq[dir][i] != seq) continue;
+        if (ipid != PC_NO_IPID && s->recent_ipid[dir][i] == ipid) return 2;
+        found = 1;
     }
+    return found;
+}
+
+static void pc_remember_segment(pc_tcp_stream_t *s, int dir, guint32 seq, guint32 ipid)
+{
+    guint8 p = s->recent_pos[dir];
+    s->recent_seq[dir][p]  = seq;
+    s->recent_ipid[dir][p] = ipid;
+    s->recent_pos[dir] = (guint8)((p + 1) % PC_RECENT_SEGS);
+    if (s->recent_n[dir] < PC_RECENT_SEGS) s->recent_n[dir]++;
+}
+
+/* Update the pair's TCP quality counters from one TCP segment. */
+static void pc_account_tcp_segment(tap_data_t *tap_data, comm_pair_t *pair,
+                                   const pc_pkt_ctx_t *ctx,
+                                   const gchar *src, const gchar *dst, gdouble ts)
+{
+    const guint32 fl  = ctx->flags_found ? ctx->flags : 0;
+    const gboolean syn = (fl & PC_TCP_FLAG_SYN) != 0;
+    const gboolean ack = (fl & PC_TCP_FLAG_ACK) != 0;
+    const gboolean rst = (fl & PC_TCP_FLAG_RST) != 0;
+    const gboolean fin = (fl & PC_TCP_FLAG_FIN) != 0;
+
+    pair->tcpq_packets++;
+    if (syn && !ack) pair->tcpq_syn++;
+    if (syn &&  ack) pair->tcpq_synack++;
+    if (fin)         pair->tcpq_fin++;
+    if (rst)         pair->tcpq_rst++;
+
+    if (ctx->a_zero_window)  pair->tcpq_zero_window++;
+    if (ctx->a_lost)         pair->tcpq_lost_segment++;
+    if (ctx->a_ack_lost)     pair->tcpq_ack_lost++;
+    if (ctx->a_dup_ack)      pair->tcpq_dup_ack++;
+    if (ctx->a_ooo)          pair->tcpq_out_of_order++;
+    if (ctx->a_window_full)  pair->tcpq_window_full++;
+    if (ctx->a_keep_alive)   pair->tcpq_keep_alive++;
+
+    /* Per-stream state (needs tcp.stream; absent for e.g. ICMP-quoted TCP) */
+    pc_tcp_stream_t *s = NULL;
+    if (tap_data->tcp_streams && ctx->stream_found) {
+        s = (pc_tcp_stream_t *)g_hash_table_lookup(tap_data->tcp_streams,
+                                                   GUINT_TO_POINTER(ctx->stream));
+        if (!s && g_hash_table_size(tap_data->tcp_streams) < PC_MAX_TCP_STREAMS) {
+            s = g_new0(pc_tcp_stream_t, 1);
+            /* Initiator: the SYN sender; mid-stream captures guess the
+             * higher port as the client side. */
+            gboolean src_is_client = (syn && !ack) ? TRUE
+                                   : (syn &&  ack) ? FALSE
+                                   : (ctx->srcport >= ctx->dstport);
+            s->client_addr = g_strdup(src_is_client ? src : dst);
+            s->client_port = src_is_client ? ctx->srcport : ctx->dstport;
+            g_hash_table_insert(tap_data->tcp_streams, GUINT_TO_POINTER(ctx->stream), s);
+        }
+    }
+
+    /* Retransmission classification:
+     *  - spurious: Wireshark found the data already ACKed
+     *  - endpoint retransmission: the same SEQ was already sent in this
+     *    direction (data or SYN) with a different IPv4 ID
+     *  - capture duplicate: same SEQ and same IPv4 ID, i.e. the same datagram
+     *    captured twice (SPAN/tap), or Wireshark 5's duplicate_packet flag
+     * Gap-filling segments Wireshark labels "retransmission" whose SEQ was
+     * never seen are not counted as endpoint retransmissions; they show up
+     * in tcpq_ws_retrans. Keep-alives are ignored. */
+    int dir = 0;
+    if (s)
+        dir = (ctx->srcport == s->client_port && g_strcmp0(src, s->client_addr) == 0) ? 0 : 1;
+
+    if (ctx->a_retrans || ctx->a_fast || ctx->a_spurious)
+        pair->tcpq_ws_retrans++;
+
+    const gboolean interesting = ctx->seq_found && (ctx->len > 0 || syn) && !ctx->a_keep_alive;
+    const guint32  ipid        = ctx->ip_id_found ? ctx->ip_id : PC_NO_IPID;
+    if (ctx->a_spurious) {
+        pair->tcpq_spurious++;
+    } else if (ctx->a_duplicate_packet) {
+        pair->tcpq_capture_dup++;
+    } else if (s && interesting) {
+        int m = pc_match_prior_segment(s, dir, ctx->seq, ipid);
+        if (m == 2) {
+            pair->tcpq_capture_dup++;
+        } else if (m == 1) {
+            pair->tcpq_retrans++;
+            if (ctx->a_fast) pair->tcpq_fast_retrans++;
+        }
+    }
+    if (s && interesting)
+        pc_remember_segment(s, dir, ctx->seq, ipid);
+
+    if (!s) return;
+
+    /* Handshake: SYN -> SYN/ACK time (last SYN, so SYN retries are not RTT) */
+    if (syn && !ack) {
+        s->syn_seen = TRUE;
+        s->syn_ts   = ts;
+        if (!s->client_key)
+            s->client_key = g_strdup_printf("%s->%s", src, dst);
+    } else if (syn && ack && s->syn_seen && !s->synack_seen) {
+        s->synack_seen = TRUE;
+        if (ts > 0.0 && s->syn_ts > 0.0 && ts >= s->syn_ts) {
+            gdouble rtt_ms = (ts - s->syn_ts) * 1000.0;
+            if (pair->tcpq_hs_rtt_min_ms < 0.0 || rtt_ms < pair->tcpq_hs_rtt_min_ms)
+                pair->tcpq_hs_rtt_min_ms = rtt_ms;
+        }
+    } else if (syn && ack) {
+        s->synack_seen = TRUE;
+    }
+
+    /* RST / unexpected FIN classification (state before this segment) */
+    if (rst || fin) {
+        gboolean handshake  = s->synack_seen;
+        gboolean no_payload = (s->payload[0] == 0 && s->payload[1] == 0);
+        gboolean web        = pc_is_web_port(ctx->srcport) || pc_is_web_port(ctx->dstport);
+        guint64  server_payload = s->payload[1];
+        if (rst) {
+            if (!handshake && no_payload)               pair->tcpq_rst_refused++;
+            else if (handshake && web && server_payload) pair->tcpq_rst_teardown++;
+            else                                         pair->tcpq_rst_abort++;
+        } else if (!syn && !handshake && no_payload && s->syn_seen && dir == 1) {
+            pair->tcpq_fin_unexpected++;
+        }
+    }
+
+    if (ctx->len > 0)
+        s->payload[dir] += ctx->len;
+}
+
+/* After the frame loop: SYNs that never got an answer; then drop stream state
+ * (it holds keys into pairs_table, which is handed over to the result). */
+static void pc_finish_tcp_streams(tap_data_t *tap_data)
+{
+    if (!tap_data || !tap_data->tcp_streams) return;
+    GHashTableIter it; gpointer k, v;
+    g_hash_table_iter_init(&it, tap_data->tcp_streams);
+    while (g_hash_table_iter_next(&it, &k, &v)) {
+        pc_tcp_stream_t *s = (pc_tcp_stream_t *)v;
+        if (s->syn_seen && !s->synack_seen && s->client_key &&
+            s->payload[0] == 0 && s->payload[1] == 0) {
+            comm_pair_t *p = (comm_pair_t *)g_hash_table_lookup(tap_data->pairs_table,
+                                                                s->client_key);
+            if (p) p->tcpq_syn_unanswered++;
+        }
+    }
+    g_hash_table_remove_all(tap_data->tcp_streams);
 }
 
 /* Packet tap callback - processes each packet */
@@ -671,21 +1080,31 @@ static tap_packet_status circle_vis_tap_packet_cb(void *tapdata, packet_info *pi
         pair->has_udp = TRUE;
     }
 
-    /* TCP window extraction — triggered for any TCP packet (raw or app-layer).
-     * pinfo->ptype == PT_TCP catches HTTP/TLS/SSH/etc. layered over TCP.
-     * protocol_name == "TCP" is the fallback for plain TCP streams.         */
-    if (is_tcp_packet) {
-        if (edt && edt->tree) {
-            tcp_win_ctx_t wctx = { 0, FALSE };
-            find_tcp_win_node((proto_node *)edt->tree, &wctx, 0);
-            if (wctx.found) {
-                guint32 win = wctx.win;
-                gdouble ts  = nstime_to_sec(&pinfo->fd->abs_ts);
-                if (win == 0) {
+    /* One proto-tree walk: expert items for every packet, TCP fields and
+     * tcp.analysis flags for TCP segments. */
+    if (edt && edt->tree) {
+        pc_pkt_ctx_t pctx;
+        memset(&pctx, 0, sizeof pctx);
+        pctx.pair      = pair;
+        pctx.frame_num = pinfo->num;
+        pc_walk_packet_tree((proto_node *)edt->tree, &pctx, 0);
+        if (pctx.frame_has_expert)
+            pair->expert_frames++;
+
+        /* TCP window extraction — any TCP packet (raw or app-layer).
+         * pinfo->ptype == PT_TCP catches HTTP/TLS/SSH/etc. layered over TCP. */
+        if (is_tcp_packet && pctx.tcp_seen) {
+            gdouble ts = nstime_to_sec(&pinfo->fd->abs_ts);
+            if (pctx.win_found) {
+                guint32 win = pctx.win;
+                /* RST and SYN segments legitimately carry window 0; they are not stalls */
+                gboolean ctl = pctx.flags_found &&
+                               (pctx.flags & (PC_TCP_FLAG_RST | PC_TCP_FLAG_SYN)) != 0;
+                if (win == 0 && !ctl) {
                     pair->tcp_zero_win_count++;
                     if (pair->tcp_zero_win_start == 0.0 && ts > 0.0)
                         pair->tcp_zero_win_start = ts;
-                } else {
+                } else if (win > 0) {
                     if (pair->tcp_zero_win_start > 0.0 && ts > 0.0) {
                         gdouble dur_ms = (ts - pair->tcp_zero_win_start) * 1000.0;
                         if (dur_ms > pair->tcp_zero_win_max_dur_ms)
@@ -693,11 +1112,14 @@ static tap_packet_status circle_vis_tap_packet_cb(void *tapdata, packet_info *pi
                         pair->tcp_zero_win_start = 0.0;
                     }
                 }
-                if (pair->tcp_win_count == 0 || win < pair->tcp_win_min) pair->tcp_win_min = win;
-                if (win > pair->tcp_win_max)                              pair->tcp_win_max = win;
-                pair->tcp_win_sum += (gdouble)win;
-                pair->tcp_win_count++;
+                if (!ctl || win > 0) {
+                    if (pair->tcp_win_count == 0 || win < pair->tcp_win_min) pair->tcp_win_min = win;
+                    if (win > pair->tcp_win_max)                              pair->tcp_win_max = win;
+                    pair->tcp_win_sum += (gdouble)win;
+                    pair->tcp_win_count++;
+                }
             }
+            pc_account_tcp_segment(tap_data, pair, &pctx, src_addr, dst_addr, ts);
         }
     }
 
@@ -1032,7 +1454,6 @@ static gboolean detect_wifi_monitor_capture(capture_file *cf)
 
 /* Forward declarations for helpers defined later (TLS section) but
  * also used by the Wi-Fi proto-tree walker below.                    */
-static void   fill_label_compat(field_info *fi, gchar *buf);
 static gchar* label_value(const gchar *label);
 
 /* ------------------------------------------------------------------ */
@@ -1366,6 +1787,9 @@ static void circle_vis_tap_reset_cb(void *tapdata)
     if (tap_data->protocols_table) {
         g_hash_table_remove_all(tap_data->protocols_table);
     }
+    if (tap_data->tcp_streams) {
+        g_hash_table_remove_all(tap_data->tcp_streams);
+    }
 }
 
 /* Finish callback - called after all packets are processed */
@@ -1420,6 +1844,8 @@ analysis_result_t* packet_analyzer_analyze(capture_file *cf, gboolean use_mac)
         remove_tap_listener(s_tap_data);
         g_hash_table_destroy(s_tap_data->pairs_table);
         g_hash_table_destroy(s_tap_data->protocols_table);
+        if (s_tap_data->tcp_streams)
+            g_hash_table_destroy(s_tap_data->tcp_streams);
         g_free(s_tap_data);
         s_tap_data = NULL;
     }
@@ -1448,6 +1874,8 @@ analysis_result_t* packet_analyzer_analyze(capture_file *cf, gboolean use_mac)
     s_tap_data->protocols_table = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, free_protocol_stats);
     s_tap_data->use_mac = is_wifi ? TRUE : use_mac;  /* Wi-Fi always uses MAC */
     s_tap_data->mode = mode;
+    s_tap_data->tcp_streams = is_wifi ? NULL
+        : g_hash_table_new_full(g_direct_hash, g_direct_equal, NULL, pc_tcp_stream_free);
 
     /* Register tap listener for "frame" tap (all packets).
      * Wi-Fi mode needs a proto tree to walk for BSSID/RSSI/etc. */
@@ -1465,6 +1893,8 @@ analysis_result_t* packet_analyzer_analyze(capture_file *cf, gboolean use_mac)
         g_string_free(error_string, TRUE);
         g_hash_table_destroy(s_tap_data->pairs_table);
         g_hash_table_destroy(s_tap_data->protocols_table);
+        if (s_tap_data->tcp_streams)
+            g_hash_table_destroy(s_tap_data->tcp_streams);
         g_free(s_tap_data);
         s_tap_data = NULL;
         /* Return empty result on error */
@@ -1488,6 +1918,9 @@ analysis_result_t* packet_analyzer_analyze(capture_file *cf, gboolean use_mac)
         gchar *err_info;
         guint32 processed_count = 0;
         const guint32 BATCH_SIZE = 100; /* Process in batches to avoid UI freezing */
+        /* Declared before the goto below so the cleanup path sees initialised values */
+        gboolean has_filter = FALSE;
+        guint32 filtered_count = 0;
         
         /* Always build the proto tree: Wi-Fi mode needs it for BSSID/RSSI/etc.,
          * and normal mode needs it for TCP window size extraction.
@@ -1506,8 +1939,7 @@ analysis_result_t* packet_analyzer_analyze(capture_file *cf, gboolean use_mac)
 
         /* Check if display filter is set - only process matching packets */
         /* frame_data->passed_dfilter indicates if the frame passed the display filter */
-        gboolean has_filter = (cf->dfilter != NULL);
-        guint32 filtered_count = 0;
+        has_filter = (cf->dfilter != NULL);
         if (has_filter) {
             ws_log(WS_LOG_DOMAIN, LOG_LEVEL_INFO, "Display filter is active - only processing matching packets");
         } else {
@@ -1591,6 +2023,9 @@ cleanup_analysis:
         if (edt)
             epan_dissect_free(edt);
         edt = NULL;
+
+        /* Unanswered SYNs; release per-stream state */
+        pc_finish_tcp_streams(s_tap_data);
 
         /* Log how many packets were processed */
         if (has_filter) {
@@ -9226,4 +9661,295 @@ udp_stat_info_t *packet_analyzer_extract_udp_stat_info(capture_file *cf,
 void packet_analyzer_free_udp_stat_info(udp_stat_info_t *info)
 {
     g_free(info);
+}
+
+/* ═══════════════════════════════════════════════════════════════════════
+ *  Expert info: names, merged lists and short guides
+ * ═══════════════════════════════════════════════════════════════════════ */
+
+const char *packet_analyzer_expert_sev_name(gint sev)
+{
+    switch (sev) {
+    case PC_EXPERT_SEV_COMMENT: return "Comment";
+    case PC_EXPERT_SEV_CHAT:    return "Chat";
+    case PC_EXPERT_SEV_NOTE:    return "Note";
+    case PC_EXPERT_SEV_WARN:    return "Warning";
+    case PC_EXPERT_SEV_ERROR:   return "Error";
+    default:                    return "-";
+    }
+}
+
+const char *packet_analyzer_expert_group_name(guint32 group)
+{
+    switch (group) {
+    case 0x01000000: return "Checksum";
+    case 0x02000000: return "Sequence";
+    case 0x03000000: return "Response code";
+    case 0x04000000: return "Request code";
+    case 0x05000000: return "Undecoded";
+    case 0x06000000: return "Reassemble";
+    case 0x07000000: return "Malformed";
+    case 0x08000000: return "Debug";
+    case 0x09000000: return "Protocol";
+    case 0x0a000000: return "Security";
+    case 0x0b000000: return "Comment";
+    case 0x0c000000: return "Decryption";
+    case 0x0d000000: return "Assumption";
+    case 0x0e000000: return "Deprecated";
+    case 0x0f000000: return "Receive";
+    case 0x10000000: return "Interface";
+    case 0x11000000: return "Disposition";
+    default:         return "Other";
+    }
+}
+
+static void pc_merge_expert_types(GHashTable *into, const comm_pair_t *p)
+{
+    if (!p || !p->expert_types) return;
+    GHashTableIter it; gpointer k, v;
+    g_hash_table_iter_init(&it, p->expert_types);
+    while (g_hash_table_iter_next(&it, &k, &v)) {
+        const pc_expert_type_t *src = (const pc_expert_type_t *)v;
+        pc_expert_type_t *dst = (pc_expert_type_t *)g_hash_table_lookup(into, src->key);
+        if (!dst) {
+            dst = g_new0(pc_expert_type_t, 1);
+            dst->key         = g_strdup(src->key);
+            dst->summary     = g_strdup(src->summary);
+            dst->sev         = src->sev;
+            dst->group       = src->group;
+            dst->first_frame = src->first_frame;
+            g_hash_table_insert(into, dst->key, dst);
+        } else {
+            if (src->sev > dst->sev) dst->sev = src->sev;
+            if (src->first_frame && (!dst->first_frame || src->first_frame < dst->first_frame))
+                dst->first_frame = src->first_frame;
+        }
+        dst->count += src->count;
+    }
+}
+
+static gint pc_expert_type_cmp(gconstpointer a, gconstpointer b)
+{
+    const pc_expert_type_t *x = (const pc_expert_type_t *)a;
+    const pc_expert_type_t *y = (const pc_expert_type_t *)b;
+    if (x->sev != y->sev)     return y->sev - x->sev;           /* severity desc */
+    if (x->count != y->count) return (y->count > x->count) ? 1 : -1;
+    return g_strcmp0(x->key, y->key);
+}
+
+GList *packet_analyzer_expert_list(const comm_pair_t *a, const comm_pair_t *b)
+{
+    GHashTable *m = g_hash_table_new(g_str_hash, g_str_equal);
+    pc_merge_expert_types(m, a);
+    if (b != a) pc_merge_expert_types(m, b);
+    GList *list = g_hash_table_get_values(m);
+    g_hash_table_destroy(m);   /* values now owned by the list */
+    return g_list_sort(list, pc_expert_type_cmp);
+}
+
+void packet_analyzer_free_expert_list(GList *list)
+{
+    g_list_free_full(list, pc_free_expert_type);
+}
+
+typedef struct { const char *key, *meaning, *harmless; } pc_expert_guide_t;
+
+static const pc_expert_guide_t pc_expert_guides[] = {
+    { "tcp.analysis.retransmission",
+      "A segment was sent again. Either the original or its ACK was lost, or the sender's timer expired.",
+      "A handful on a long transfer is normal. Seen at both ends of the same datagram (SPAN), it is a capture duplicate." },
+    { "tcp.analysis.fast_retransmission",
+      "Resent after three duplicate ACKs: the receiver reported a gap, so loss is likely between the endpoints.",
+      "Occasional fast retransmits recover quickly; a steady stream points at a lossy path or overloaded link." },
+    { "tcp.analysis.spurious_retransmission",
+      "Data was resent although the receiver had already acknowledged it.",
+      "Usually a too-short retransmission timer or a delayed ACK; costs bandwidth, rarely breaks anything." },
+    { "tcp.analysis.lost_segment",
+      "A gap in the sequence numbers: data the capture never saw.",
+      "Common when the capture starts mid-stream or the capture point dropped packets, not only real network loss." },
+    { "tcp.analysis.ack_lost_segment",
+      "An ACK covers data that is not in the capture.",
+      "Typically capture loss (SPAN oversubscription, busy capture host) or asymmetric routing past the tap." },
+    { "tcp.analysis.duplicate_ack",
+      "The receiver repeated an ACK: it is still waiting for missing data.",
+      "Isolated duplicates during reordering are harmless; long runs come with loss and fast retransmits." },
+    { "tcp.analysis.out_of_order",
+      "A segment arrived with a lower sequence number than expected.",
+      "Multipath / load-balanced links reorder a little; frequent reordering hurts throughput." },
+    { "tcp.analysis.zero_window",
+      "The receiver advertised a zero window: its buffer is full and the sender must stop.",
+      "Brief zero windows on bulk transfers happen; repeated or long stalls mean a slow receiving application." },
+    { "tcp.analysis.window_full",
+      "The sender filled the receiver's whole advertised window and has to wait.",
+      "Expected on fast links with small windows; check window scaling if throughput is low." },
+    { "tcp.analysis.zero_window_probe",
+      "The sender is probing whether a zero window has opened again.",
+      "Follows a zero window; the stall itself is the problem, not the probe." },
+    { "tcp.analysis.keep_alive",
+      "A keep-alive segment keeping an idle connection open.",
+      "Normal for long-lived idle sessions (databases, SSH, VPN)." },
+    { "tcp.analysis.reused_ports",
+      "A new SYN reuses the ports of an earlier connection in the capture.",
+      "Normal for busy clients or load tests; can confuse stateful firewalls if the old session is still open." },
+    { "tcp.analysis.duplicate_packet",
+      "The same IP datagram was captured more than once.",
+      "A capture artifact (SPAN of both directions, tap aggregation), not a network problem." },
+    { "tcp.connection.rst",
+      "The connection was reset instead of closed with FIN.",
+      "Browsers and load balancers often reset finished HTTP(S) connections; a reset in the middle of data is a failure." },
+    { "tcp.checksum_bad.expert",
+      "Bad TCP checksum.",
+      "Almost always checksum offload on the capturing host: outgoing packets are captured before the NIC fills in the checksum." },
+    { "tcp.options.sack.dsack",
+      "D-SACK: the receiver got data twice.",
+      "Indicates a spurious retransmission or duplication in the network." },
+    { "tcp.fingerprint.scanner",
+      "TCP options look like a scanning tool rather than a normal stack.",
+      "Authorised vulnerability scans; otherwise worth investigating." },
+    { "_ws.malformed.expert",
+      "The dissector could not decode the packet as the protocol expected.",
+      "Often a wrong port-to-protocol guess or a truncated capture (snaplen); sometimes real corruption." },
+    { "ip.ttl.too_small",
+      "Very low IP TTL.", "Traceroute and multicast (TTL 1) use low TTLs on purpose." },
+    { "dns.retransmit_request",
+      "The DNS query was repeated: no answer to the first attempt.",
+      "Single retries happen; many point at an unreachable or overloaded resolver." },
+    { "dns.response_missing",
+      "A DNS query never got a response in this capture.",
+      "Resolver down, filtered port 53, or the capture misses the return path." },
+    { "icmp.resp_not_found",
+      "ICMP echo request without a reply in the capture.",
+      "The target or a firewall may drop pings; also seen when the capture misses the return path." },
+};
+
+gboolean packet_analyzer_expert_guide(const char *key, const char **meaning, const char **harmless)
+{
+    if (meaning)  *meaning  = NULL;
+    if (harmless) *harmless = NULL;
+    if (!key) return FALSE;
+    for (size_t i = 0; i < G_N_ELEMENTS(pc_expert_guides); i++) {
+        if (strcmp(pc_expert_guides[i].key, key) == 0) {
+            if (meaning)  *meaning  = pc_expert_guides[i].meaning;
+            if (harmless) *harmless = pc_expert_guides[i].harmless;
+            return TRUE;
+        }
+    }
+    return FALSE;
+}
+
+/* ═══════════════════════════════════════════════════════════════════════
+ *  TCP quality score
+ * ═══════════════════════════════════════════════════════════════════════ */
+
+/* Weights (points) */
+#define PC_W_RST_PENALTY        40
+#define PC_W_RETX_PER_RATE      250   /* 1 % of packets retransmitted = -2.5 */
+#define PC_W_RETX_CAP           40
+#define PC_W_ZEROWIN_EACH       4
+#define PC_W_ZEROWIN_CAP        25
+#define PC_W_RTT_SLOW_MS        100
+#define PC_W_RTT_SLOW_PENALTY   5
+#define PC_W_RTT_BAD_MS         200
+#define PC_W_RTT_BAD_PENALTY    15
+#define PC_W_RTT_CRIT_MS        500
+#define PC_W_RTT_CRIT_PENALTY   30
+
+static void pc_add_counters(pc_tcp_quality_t *q, const comm_pair_t *p)
+{
+    if (!p) return;
+    q->packets        += p->tcpq_packets;
+    q->retrans        += p->tcpq_retrans;
+    q->ws_retrans     += p->tcpq_ws_retrans;
+    q->fast_retrans   += p->tcpq_fast_retrans;
+    q->spurious       += p->tcpq_spurious;
+    q->capture_dup    += p->tcpq_capture_dup;
+    q->zero_window    += p->tcpq_zero_window;
+    q->rst            += p->tcpq_rst;
+    q->rst_abort      += p->tcpq_rst_abort;
+    q->rst_refused    += p->tcpq_rst_refused;
+    q->rst_teardown   += p->tcpq_rst_teardown;
+    q->syn_unanswered += p->tcpq_syn_unanswered;
+    q->fin_unexpected += p->tcpq_fin_unexpected;
+    q->lost_segment   += p->tcpq_lost_segment;
+    q->ack_lost       += p->tcpq_ack_lost;
+    q->dup_ack        += p->tcpq_dup_ack;
+    q->out_of_order   += p->tcpq_out_of_order;
+    q->window_full    += p->tcpq_window_full;
+    q->keep_alive     += p->tcpq_keep_alive;
+    if (p->tcpq_hs_rtt_min_ms >= 0.0 &&
+        (q->hs_rtt_ms < 0.0 || p->tcpq_hs_rtt_min_ms < q->hs_rtt_ms))
+        q->hs_rtt_ms = p->tcpq_hs_rtt_min_ms;
+}
+
+void packet_analyzer_tcp_quality(const comm_pair_t *a, const comm_pair_t *b,
+                                 pc_tcp_quality_t *q)
+{
+    if (!q) return;
+    memset(q, 0, sizeof *q);
+    q->hs_rtt_ms = -1.0;
+    q->grade     = "n/a";
+    pc_add_counters(q, a);
+    if (b != a) pc_add_counters(q, b);
+    if (q->packets == 0) return;
+
+    q->valid = TRUE;
+    pc_score_line_t *l;
+
+    /* 1. Abrupt reset */
+    l = &q->lines[q->n_lines++];
+    l->label = "Abrupt reset (RST)";
+    if (q->rst_abort > 0)
+        g_snprintf(l->measured, sizeof l->measured, "%u abrupt RST", q->rst_abort);
+    else if (q->rst > 0)
+        g_snprintf(l->measured, sizeof l->measured, "none (%u refused / web teardown)",
+                   q->rst_refused + q->rst_teardown);
+    else
+        g_strlcpy(l->measured, "none", sizeof l->measured);
+    g_snprintf(l->rule, sizeof l->rule, "-%d if a connection was reset abruptly", PC_W_RST_PENALTY);
+    l->penalty     = q->rst_abort > 0 ? PC_W_RST_PENALTY : 0.0;
+    l->max_penalty = PC_W_RST_PENALTY;
+
+    /* 2. Endpoint retransmission rate */
+    double rate = (double)q->retrans / (double)q->packets;
+    l = &q->lines[q->n_lines++];
+    l->label = "Endpoint retransmissions";
+    g_snprintf(l->measured, sizeof l->measured, "%u of %u packets (%.1f %%)",
+               q->retrans, q->packets, rate * 100.0);
+    g_snprintf(l->rule, sizeof l->rule, "rate x %d (1 %% = -%.1f), at most -%d",
+               PC_W_RETX_PER_RATE, PC_W_RETX_PER_RATE / 100.0, PC_W_RETX_CAP);
+    l->penalty     = MIN(rate * PC_W_RETX_PER_RATE, (double)PC_W_RETX_CAP);
+    l->max_penalty = PC_W_RETX_CAP;
+
+    /* 3. Zero window */
+    l = &q->lines[q->n_lines++];
+    l->label = "Zero-window events";
+    g_snprintf(l->measured, sizeof l->measured, "%u", q->zero_window);
+    g_snprintf(l->rule, sizeof l->rule, "-%d each, at most -%d", PC_W_ZEROWIN_EACH, PC_W_ZEROWIN_CAP);
+    l->penalty     = MIN((double)q->zero_window * PC_W_ZEROWIN_EACH, (double)PC_W_ZEROWIN_CAP);
+    l->max_penalty = PC_W_ZEROWIN_CAP;
+
+    /* 4. Handshake RTT */
+    l = &q->lines[q->n_lines++];
+    l->label = "Response time (SYN -> SYN/ACK)";
+    if (q->hs_rtt_ms >= 0.0) {
+        g_snprintf(l->measured, sizeof l->measured, "~%.0f ms", q->hs_rtt_ms);
+        l->penalty = q->hs_rtt_ms > PC_W_RTT_CRIT_MS ? PC_W_RTT_CRIT_PENALTY
+                   : q->hs_rtt_ms > PC_W_RTT_BAD_MS  ? PC_W_RTT_BAD_PENALTY
+                   : q->hs_rtt_ms > PC_W_RTT_SLOW_MS ? PC_W_RTT_SLOW_PENALTY : 0.0;
+    } else {
+        g_strlcpy(l->measured, "not measured (no handshake in capture)", sizeof l->measured);
+        l->penalty = 0.0;
+    }
+    g_snprintf(l->rule, sizeof l->rule, "over %d ms -%d, over %d ms -%d, over %d ms -%d",
+               PC_W_RTT_SLOW_MS, PC_W_RTT_SLOW_PENALTY, PC_W_RTT_BAD_MS, PC_W_RTT_BAD_PENALTY,
+               PC_W_RTT_CRIT_MS, PC_W_RTT_CRIT_PENALTY);
+    l->max_penalty = PC_W_RTT_CRIT_PENALTY;
+
+    double total = 0.0;
+    for (int i = 0; i < q->n_lines; i++) total += q->lines[i].penalty;
+    int score = (int)(100.0 - total + (100.0 - total >= 0 ? 0.5 : -0.5));
+    q->score = CLAMP(score, 0, 100);
+    q->grade = q->score >= PC_TCPQ_EXCELLENT_MIN ? "Excellent"
+             : q->score >= PC_TCPQ_GOOD_MIN      ? "Good"
+             : q->score >= PC_TCPQ_FAIR_MIN      ? "Fair" : "Poor";
 }

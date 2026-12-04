@@ -621,6 +621,9 @@ void GraphWidget::buildGraph()
         edge.color         = protocolColor(pair->top_protocol);
         edge.opacity       = 0.8;
         edge.healthScore   = 0.5;
+        edge.tcpScore      = -1;
+        edge.expertMaxSev  = -1;
+        edge.expertErrors  = edge.expertWarnings = edge.expertNotes = 0;
         edge.anomalyScore  = 0.0;
         edge.responseTimeMs = -1.0;
         edge.throughputBps  = 0.0;
@@ -761,56 +764,30 @@ void GraphWidget::computeNodeColors()
  *  and whether a reverse pair (bidirectional traffic) exists.
  * ─────────────────────────────────────────────────────────────────────── */
 
-/* TCP Health score — 0.0 (unhealthy) … 1.0 (healthy).
- * Signals evaluated:
- *   + avg packet size > 300 B: data flowing → good
- *   + recognised app protocol: handshake completed → good
- *   + high packet count: sustained connection → good
- *   − avg packet size < 100 B: likely SYN/RST-only → poor
- *   − raw "TCP" with no app protocol: unknown state → poor
- *   − many unique destination ports on one pair: unusual for TCP → poor
- *   − fewer than 4 packets: too brief to judge → slight penalty */
-static qreal tcpHealthScore(const comm_pair_t *pair,
-                             const GraphWidget::GraphThresholds &T,
-                             QList<GraphWidget::ScoreFactor> *factors = nullptr)
+/* TCP quality — 0.0 … 1.0 (= 0–100 score / 100), computed over both directions
+ * of the connection from Wireshark's TCP analysis (packet_analyzer_tcp_quality):
+ * 100 minus penalties for an abrupt reset, endpoint retransmission rate,
+ * zero-window events and SYN -> SYN/ACK time. Non-TCP connections are neutral (0.5).
+ * The lines of the breakdown are returned as factors (delta = −penalty / 100). */
+static qreal tcpHealthScore(const comm_pair_t *pair, const comm_pair_t *reversePair,
+                            QList<GraphWidget::ScoreFactor> *factors = nullptr,
+                            int *scoreOut = nullptr)
 {
-    if (!pair || !pair->has_tcp) return 0.5;  /* neutral for non-TCP */
-
-    auto addF = [factors](const QString &desc, qreal d) {
-        if (factors) factors->append({desc, d});
-    };
-
-    qreal score = 0.5;
-    qreal avgPkt = (pair->packet_count > 0)
-        ? (qreal)pair->byte_count / (qreal)pair->packet_count : 0.0;
-
-    /* Packet size signals */
-    if      (avgPkt > T.hs_pkt_large)    { score += 0.25; addF(QString("Avg packet size %1 B — large payload").arg((int)avgPkt), +0.25); }
-    else if (avgPkt > T.hs_pkt_moderate) { score += 0.15; addF(QString("Avg packet size %1 B — moderate payload").arg((int)avgPkt), +0.15); }
-    else if (avgPkt > T.hs_pkt_small)    { score += 0.05; addF(QString("Avg packet size %1 B — small payload").arg((int)avgPkt), +0.05); }
-    else if (avgPkt < T.hs_pkt_tiny)     { score -= 0.30; addF(QString("Avg packet size %1 B — SYN/RST control traffic").arg((int)avgPkt), -0.30); }
-
-    /* Application-layer identity */
-    bool isRawTcp = (g_strcmp0(pair->top_protocol, "TCP") == 0);
-    if (isRawTcp) {
-        score -= 0.15;
-        addF("No identified application protocol (raw TCP)", -0.15);
-    } else {
-        score += 0.15;
-        addF(QString("Identified protocol: %1").arg(QLatin1String(pair->top_protocol)), +0.15);
+    pc_tcp_quality_t q;
+    packet_analyzer_tcp_quality(pair, reversePair, &q);
+    if (scoreOut) *scoreOut = q.valid ? q.score : -1;
+    if (!q.valid) return 0.5;
+    if (factors) {
+        for (int i = 0; i < q.n_lines; i++) {
+            const pc_score_line_t &l = q.lines[i];
+            factors->append({ QString("%1: %2  (%3)")
+                                  .arg(QString::fromUtf8(l.label),
+                                       QString::fromUtf8(l.measured),
+                                       QString::fromUtf8(l.rule)),
+                              -l.penalty / 100.0 });
+        }
     }
-
-    /* Packet volume */
-    if      ((int)pair->packet_count < T.hs_pkt_very_few)  { score -= 0.20; addF(QString("%1 packets — refused / half-open").arg(pair->packet_count), -0.20); }
-    else if ((int)pair->packet_count < T.hs_pkt_few)        { score -= 0.10; addF(QString("%1 packets — brief connection").arg(pair->packet_count), -0.10); }
-    else if ((int)pair->packet_count > T.hs_pkt_sustained)  { score += 0.10; addF(QString("%1 packets — sustained connection").arg(pair->packet_count), +0.10); }
-
-    /* Port diversity — unusual for a single TCP session */
-    int nPorts = pair->dst_ports ? (int)g_hash_table_size(pair->dst_ports) : 0;
-    if      (nPorts > T.hs_ports_high)     { score -= 0.25; addF(QString("%1 destination ports — unusual for TCP").arg(nPorts), -0.25); }
-    else if (nPorts > T.hs_ports_elevated) { score -= 0.10; addF(QString("%1 destination ports — slightly unusual").arg(nPorts), -0.10); }
-
-    return qBound(0.0, score, 1.0);
+    return q.score / 100.0;
 }
 
 /* Anomaly score — 0.0 (clean) … 1.0 (highly anomalous).
@@ -874,13 +851,24 @@ static qreal anomalyScore(const comm_pair_t *pair, bool hasReverse,
     return qBound(0.0, score, 1.0);
 }
 
-/* Map a continuous health score to a traffic-light colour */
-static QColor healthColor(qreal hs)
+/* Map a TCP quality score to its grade colour (Excellent / Good / Fair / Poor);
+ * score < 0 = no TCP data → grey */
+static QColor healthColor(qreal hs, int score = 0)
 {
-    if      (hs >= 0.75) return QColor( 39, 174,  96);  /* green   — healthy   */
-    else if (hs >= 0.50) return QColor(241, 196,  15);  /* yellow  — moderate  */
-    else if (hs >= 0.28) return QColor(230, 126,  34);  /* orange  — degraded  */
-    else                 return QColor(231,  76,  60);  /* red     — unhealthy */
+    if (score < 0)                                 return QColor(160, 160, 160);  /* grey   — not TCP   */
+    if      (hs * 100.0 >= PC_TCPQ_EXCELLENT_MIN)  return QColor( 39, 174,  96);  /* green  — excellent */
+    else if (hs * 100.0 >= PC_TCPQ_GOOD_MIN)       return QColor(160, 210,  40);  /* yellow-green — good */
+    else if (hs * 100.0 >= PC_TCPQ_FAIR_MIN)       return QColor(230, 126,  34);  /* orange — fair      */
+    else                                           return QColor(231,  76,  60);  /* red    — poor      */
+}
+
+/* Worst Wireshark expert severity → colour */
+static QColor expertColor(int maxSev)
+{
+    if (maxSev >= PC_EXPERT_SEV_ERROR) return QColor(231,  76,  60);  /* red    — error   */
+    if (maxSev >= PC_EXPERT_SEV_WARN)  return QColor(230, 126,  34);  /* orange — warning */
+    if (maxSev >= PC_EXPERT_SEV_NOTE)  return QColor(241, 196,  15);  /* yellow — note    */
+    return                                    QColor( 39, 174,  96);  /* green  — clean   */
 }
 
 /* Map a continuous anomaly score to a traffic-light colour */
@@ -955,14 +943,26 @@ void GraphWidget::computeEdgeVisuals()
 
         /* Always compute both scores so tooltips can show them in any mode */
         bool hasPeer = (e.reversePair != nullptr);
-        qreal hs = tcpHealthScore(e.pair, m_thresholds);
+        int tcpScore = -1;
+        qreal hs = tcpHealthScore(e.pair, e.reversePair, nullptr, &tcpScore);
         qreal as = anomalyScore(e.pair, hasPeer, m_thresholds);
-        if (hasPeer) {
-            hs = qMin(hs, tcpHealthScore(e.reversePair, m_thresholds));
+        if (hasPeer)
             as = qMax(as, anomalyScore(e.reversePair, true, m_thresholds));
-        }
         e.healthScore  = hs;
+        e.tcpScore     = tcpScore;
         e.anomalyScore = as;
+
+        /* Wireshark expert info, both directions */
+        e.expertMaxSev   = e.pair->expert_max_sev;
+        e.expertErrors   = e.pair->expert_count[PC_EXPERT_SEV_ERROR];
+        e.expertWarnings = e.pair->expert_count[PC_EXPERT_SEV_WARN];
+        e.expertNotes    = e.pair->expert_count[PC_EXPERT_SEV_NOTE];
+        if (e.reversePair) {
+            e.expertMaxSev    = qMax(e.expertMaxSev, (int)e.reversePair->expert_max_sev);
+            e.expertErrors   += e.reversePair->expert_count[PC_EXPERT_SEV_ERROR];
+            e.expertWarnings += e.reversePair->expert_count[PC_EXPERT_SEV_WARN];
+            e.expertNotes    += e.reversePair->expert_count[PC_EXPERT_SEV_NOTE];
+        }
 
         /* Response time: time from first forward packet to first reverse packet (ms).
          * Requires both directions to have timestamp data.                           */
@@ -1022,7 +1022,8 @@ void GraphWidget::computeEdgeVisuals()
         } else {
             switch (m_edgeColorMode) {
                 case COLOR_PROTOCOL:      e.color = protocolColor(e.pair->top_protocol); break;
-                case COLOR_TCP_HEALTH:    e.color = healthColor(hs);  break;
+                case COLOR_TCP_HEALTH:    e.color = healthColor(hs, tcpScore); break;
+                case COLOR_EXPERT:        e.color = expertColor(e.expertMaxSev); break;
                 case COLOR_ANOMALY:       e.color = anomalyColor(as); break;
                 case COLOR_RESPONSE_TIME: e.color = responseTimeColor(e.responseTimeMs, m_thresholds); break;
                 case COLOR_THROUGHPUT:    e.color = throughputColor(e.throughputBps);    break;
@@ -1048,28 +1049,16 @@ void GraphWidget::getScoreBreakdown(comm_pair_t *pair, comm_pair_t *reversePair,
     if (!pair) return;
     bool hasPeer = (reversePair != nullptr);
 
-    /* Compute forward direction scores — fill factors from the forward pair */
-    qreal hs_fwd = tcpHealthScore(pair, m_thresholds, healthFactors);
+    /* TCP quality covers both directions of the connection */
+    qreal hs = tcpHealthScore(pair, reversePair, healthFactors);
     qreal as_fwd = anomalyScore(pair, hasPeer, m_thresholds, anomalyFactors);
-
-    qreal hs = hs_fwd;
     qreal as = as_fwd;
 
     if (hasPeer) {
-        /* Combined: use the worse (lower health / higher anomaly) direction.
-         * If the reverse direction is worse, replace the factors with its
-         * breakdown and add a note at the top.                              */
-        qreal hs_rev = tcpHealthScore(reversePair, m_thresholds, nullptr);
+        /* Anomaly: use the worse (higher) direction. If the reverse direction
+         * is worse, replace the factors with its breakdown and add a note.  */
         qreal as_rev = anomalyScore(reversePair, true, m_thresholds, nullptr);
 
-        if (hs_rev < hs_fwd) {
-            hs = hs_rev;
-            if (healthFactors) {
-                healthFactors->clear();
-                healthFactors->append({"Reverse direction scored lower (shown below):", 0.0});
-                tcpHealthScore(reversePair, m_thresholds, healthFactors);
-            }
-        }
         if (as_rev > as_fwd) {
             as = as_rev;
             if (anomalyFactors) {
@@ -2490,10 +2479,17 @@ void GraphWidget::paintEvent(QPaintEvent *event)
         struct LegItem { const char *label; QColor color; };
 
         LegItem items_health[]   = {
-            { "Healthy",     healthColor(1.0)       },
-            { "Moderate",    healthColor(0.6)        },
-            { "Degraded",    healthColor(0.4)        },
-            { "Unhealthy",   healthColor(0.0)        },
+            { "Excellent (80+)",  healthColor(1.0)        },
+            { "Good (60-79)",     healthColor(0.7)        },
+            { "Fair (40-59)",     healthColor(0.5)        },
+            { "Poor (< 40)",      healthColor(0.0)        },
+            { "Not TCP",          healthColor(0.5, -1)    },
+        };
+        LegItem items_expert[]   = {
+            { "Error",            expertColor(PC_EXPERT_SEV_ERROR) },
+            { "Warning",          expertColor(PC_EXPERT_SEV_WARN)  },
+            { "Note",             expertColor(PC_EXPERT_SEV_NOTE)  },
+            { "None / chat",      expertColor(-1)                  },
         };
         LegItem items_anomaly[]  = {
             { "Clean",       anomalyColor(0.0)       },
@@ -2564,7 +2560,8 @@ void GraphWidget::paintEvent(QPaintEvent *event)
             title="Signal Quality"; items=items_wifi; nItems=5;
         } else {
             switch (m_edgeColorMode) {
-                case COLOR_TCP_HEALTH:    title="TCP Health";    items=items_health;  nItems=4; break;
+                case COLOR_TCP_HEALTH:    title="TCP Quality";   items=items_health;  nItems=5; break;
+                case COLOR_EXPERT:        title="Expert Info";   items=items_expert;  nItems=4; break;
                 case COLOR_ANOMALY:       title="Anomaly";       items=items_anomaly; nItems=4; break;
                 case COLOR_RESPONSE_TIME: title="Response Time"; items=items_rt;      nItems=5; break;
                 case COLOR_THROUGHPUT:    title="Throughput";    items=items_tp;      nItems=5; break;
@@ -3104,20 +3101,45 @@ void GraphWidget::mouseMoveEvent(QMouseEvent *event)
                     tip += "<br><b>Signal: N/A</b>";
                 }
             } else if (m_edgeColorMode == COLOR_TCP_HEALTH) {
-                const char *label =
-                    (e.healthScore >= 0.75) ? "Healthy" :
-                    (e.healthScore >= 0.50) ? "Moderate" :
-                    (e.healthScore >= 0.28) ? "Degraded" : "Unhealthy";
-                tip += QString("<br><b>TCP Health: %1</b> (%2%)")
-                       .arg(QLatin1String(label)).arg(qRound(e.healthScore * 100));
-                /* Surface key signals */
-                qreal avg = totPkts > 0 ? (qreal)totB / totPkts : 0;
-                int nP = e.pair->dst_ports ? (int)g_hash_table_size(e.pair->dst_ports) : 0;
-                if (avg < 80)   tip += "<br><small>\u26a0 Very small avg packet size</small>";
-                if (nP > 5)     tip += "<br><small>\u26a0 Many destination ports</small>";
-                if (totPkts < 4)tip += "<br><small>\u26a0 Very few packets</small>";
-                if (prot == QLatin1String("TCP"))
-                                tip += "<br><small>\u26a0 No application protocol identified</small>";
+                pc_tcp_quality_t q;
+                packet_analyzer_tcp_quality(e.pair, e.reversePair, &q);
+                if (!q.valid) {
+                    tip += "<br><b>TCP Quality: n/a</b> (no TCP segments)";
+                } else {
+                    tip += QString("<br><b>TCP Quality: %1</b> (%2/100)")
+                           .arg(QLatin1String(q.grade)).arg(q.score);
+                    /* Surface what cost points */
+                    for (int i = 0; i < q.n_lines; i++)
+                        if (q.lines[i].penalty > 0.0)
+                            tip += QString("<br><small>\u26a0 %1: %2 (\u2212%3)</small>")
+                                   .arg(QString::fromUtf8(q.lines[i].label),
+                                        QString::fromUtf8(q.lines[i].measured).toHtmlEscaped())
+                                   .arg(qRound(q.lines[i].penalty));
+                    if (q.capture_dup > 0)
+                        tip += QString("<br><small>%1 capture duplicate(s) ignored</small>")
+                               .arg(q.capture_dup);
+                }
+
+            } else if (m_edgeColorMode == COLOR_EXPERT) {
+                if (e.expertMaxSev < PC_EXPERT_SEV_NOTE) {
+                    tip += "<br><b>Expert Info: none</b>";
+                } else {
+                    tip += QString("<br><b>Expert Info: %1</b> &nbsp; %2 error(s), %3 warning(s), %4 note(s)")
+                           .arg(QLatin1String(packet_analyzer_expert_sev_name(e.expertMaxSev)))
+                           .arg(e.expertErrors).arg(e.expertWarnings).arg(e.expertNotes);
+                    GList *el = packet_analyzer_expert_list(e.pair, e.reversePair);
+                    int shown = 0;
+                    for (GList *it = el; it && shown < 4; it = it->next) {
+                        const pc_expert_type_t *t = (const pc_expert_type_t *)it->data;
+                        if (t->sev < PC_EXPERT_SEV_NOTE) continue;
+                        tip += QString("<br><small>%1 \u00d7%2 &nbsp;%3</small>")
+                               .arg(QLatin1String(packet_analyzer_expert_sev_name(t->sev)))
+                               .arg(t->count)
+                               .arg(QString::fromUtf8(t->summary).toHtmlEscaped());
+                        shown++;
+                    }
+                    packet_analyzer_free_expert_list(el);
+                }
 
             } else if (m_edgeColorMode == COLOR_ANOMALY) {
                 const char *label =

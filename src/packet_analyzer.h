@@ -43,6 +43,16 @@ extern "C" {
 #endif
 
 /* Communication pair structure */
+/* Expert severity index used by PacketCircle (maps Wireshark PI_COMMENT … PI_ERROR). */
+typedef enum {
+    PC_EXPERT_SEV_COMMENT = 0,
+    PC_EXPERT_SEV_CHAT,
+    PC_EXPERT_SEV_NOTE,
+    PC_EXPERT_SEV_WARN,
+    PC_EXPERT_SEV_ERROR,
+    PC_EXPERT_SEV_COUNT
+} pc_expert_sev_t;
+
 typedef struct _comm_pair {
     gchar *src_addr;      /* Source address (MAC or IP) - raw, for filter construction */
     gchar *dst_addr;      /* Destination address (MAC or IP) - raw, for filter construction */
@@ -108,7 +118,100 @@ typedef struct _comm_pair {
     guint32  tcp_zero_win_count;      /* frames with window == 0 (flow stalls)              */
     gdouble  tcp_zero_win_start;      /* abs timestamp (s) when zero-win period began; 0 = not active */
     gdouble  tcp_zero_win_max_dur_ms; /* longest single zero-window stall in milliseconds   */
+
+    /* --- Wireshark expert info for this direction (read from the proto tree) --- */
+    guint32  expert_count[PC_EXPERT_SEV_COUNT]; /* items per severity, see pc_expert_sev_t */
+    guint32  expert_frames;           /* frames carrying at least one note/warning/error   */
+    gint     expert_max_sev;          /* highest pc_expert_sev_t seen, -1 = none           */
+    GHashTable *expert_types;         /* type key -> pc_expert_type_t*; NULL until first item */
+
+    /* --- TCP quality inputs for this direction (combine both directions per edge) --- */
+    guint32  tcpq_packets;            /* TCP segments seen                                 */
+    guint32  tcpq_syn;                /* SYN (without ACK)                                 */
+    guint32  tcpq_synack;             /* SYN/ACK                                           */
+    guint32  tcpq_fin;
+    guint32  tcpq_rst;                /* all RSTs sent in this direction                   */
+    guint32  tcpq_rst_refused;        /* RST before handshake and before any payload       */
+    guint32  tcpq_rst_abort;          /* RST after handshake / non-web: abrupt close        */
+    guint32  tcpq_rst_teardown;       /* RST closing HTTP(S) after server sent data         */
+    guint32  tcpq_syn_unanswered;     /* streams whose SYN never got a SYN/ACK              */
+    guint32  tcpq_fin_unexpected;     /* FIN answering a SYN, no handshake, no payload      */
+    guint32  tcpq_retrans;            /* endpoint retransmissions: same SEQ re-sent with a new IP ID (incl. fast) */
+    guint32  tcpq_ws_retrans;         /* segments Wireshark flags as (fast/spurious) retransmission */
+    guint32  tcpq_fast_retrans;
+    guint32  tcpq_spurious;           /* tcp.analysis.spurious_retransmission             */
+    guint32  tcpq_capture_dup;        /* same SEQ + same IPv4 ID, or tcp.analysis.duplicate_packet */
+    guint32  tcpq_lost_segment;       /* tcp.analysis.lost_segment                         */
+    guint32  tcpq_ack_lost;           /* tcp.analysis.ack_lost_segment                     */
+    guint32  tcpq_dup_ack;            /* tcp.analysis.duplicate_ack                        */
+    guint32  tcpq_out_of_order;       /* tcp.analysis.out_of_order                         */
+    guint32  tcpq_window_full;        /* tcp.analysis.window_full                          */
+    guint32  tcpq_zero_window;        /* tcp.analysis.zero_window (excludes RST/SYN)       */
+    guint32  tcpq_keep_alive;         /* tcp.analysis.keep_alive                           */
+    gdouble  tcpq_hs_rtt_min_ms;      /* lowest SYN -> SYN/ACK time over streams, < 0 = none */
 } comm_pair_t;
+
+/* ── Expert info ─────────────────────────────────────────────────────────── */
+
+/* One expert type seen on a pair direction (e.g. "tcp.analysis.lost_segment"). */
+typedef struct _pc_expert_type {
+    gchar   *key;          /* expert field abbrev, or "msg:<message>" when the item has no field */
+    gchar   *summary;      /* first message text seen                                              */
+    gint     sev;          /* pc_expert_sev_t                                                      */
+    guint32  group;        /* Wireshark PI_* group value                                           */
+    guint32  count;
+    guint32  first_frame;
+} pc_expert_type_t;
+
+/* Wireshark expert severity, reordered for indexing (Comment < Chat < Note < Warn < Error). */
+const char *packet_analyzer_expert_sev_name(gint sev);
+const char *packet_analyzer_expert_group_name(guint32 group);
+
+/* Merged list of expert types for a connection (both directions), sorted by
+ * severity (highest first) then count. Returns a GList of newly allocated
+ * pc_expert_type_t; free with packet_analyzer_free_expert_list(). */
+GList *packet_analyzer_expert_list(const comm_pair_t *a, const comm_pair_t *b);
+void   packet_analyzer_free_expert_list(GList *list);
+
+/* Short explanation of a well-known expert field: what it means and when it is
+ * often harmless. Returns FALSE (and NULLs) for fields without a guide. */
+gboolean packet_analyzer_expert_guide(const char *key, const char **meaning, const char **harmless);
+
+/* ── TCP quality score (0-100) ────────────────────────────────────────────
+ * 100 minus penalties for an abrupt reset, endpoint retransmission rate,
+ * zero-window events and handshake round-trip time. Computed over both
+ * directions of a connection. */
+#define PC_TCPQ_MAX_LINES 4
+
+typedef struct _pc_score_line {
+    const char *label;        /* "Abrupt reset (RST)" …                     */
+    char        measured[96]; /* what was measured                          */
+    char        rule[128];    /* how the penalty is calculated              */
+    double      penalty;      /* points lost                                */
+    double      max_penalty;  /* most this line can cost                    */
+} pc_score_line_t;
+
+typedef struct _pc_tcp_quality {
+    gboolean        valid;     /* FALSE when the connection has no TCP segments */
+    int             score;     /* 0 … 100                                       */
+    const char     *grade;     /* "Excellent" / "Good" / "Fair" / "Poor" / "n/a" */
+    int             n_lines;
+    pc_score_line_t lines[PC_TCPQ_MAX_LINES];
+
+    /* Merged counters (both directions) for display */
+    guint32 packets, retrans, ws_retrans, fast_retrans, spurious, capture_dup, zero_window;
+    guint32 rst, rst_abort, rst_refused, rst_teardown, syn_unanswered, fin_unexpected;
+    guint32 lost_segment, ack_lost, dup_ack, out_of_order, window_full, keep_alive;
+    double  hs_rtt_ms;         /* lowest SYN -> SYN/ACK, < 0 = not measured   */
+} pc_tcp_quality_t;
+
+/* Grade cut-offs (score >= value): Excellent 80, Good 60, Fair 40, else Poor. */
+#define PC_TCPQ_EXCELLENT_MIN 80
+#define PC_TCPQ_GOOD_MIN      60
+#define PC_TCPQ_FAIR_MIN      40
+
+void packet_analyzer_tcp_quality(const comm_pair_t *a, const comm_pair_t *b,
+                                 pc_tcp_quality_t *out);
 
 /* Per-port statistics: tracks packet count and which transport protocols use this port */
 typedef struct _port_stats {

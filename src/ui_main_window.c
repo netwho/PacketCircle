@@ -1298,15 +1298,18 @@ void MainWindow::createControls()
     m_graphEdgeColorCombo  = new QComboBox(m_graphControlsRow);
     m_graphEdgeColorCombo->addItem("Protocol",      QVariant(0));
     m_graphEdgeColorCombo->addItem("TCP Window",    QVariant(6));
-    m_graphEdgeColorCombo->addItem("TCP Health",    QVariant(1));
+    m_graphEdgeColorCombo->addItem("TCP Quality",   QVariant(1));
     m_graphEdgeColorCombo->addItem("Response Time", QVariant(3));
     m_graphEdgeColorCombo->addItem("Throughput",    QVariant(4));
     m_graphEdgeColorCombo->addItem("Anomaly Score", QVariant(2));
     m_graphEdgeColorCombo->addItem("High Risk",     QVariant(5));
+    m_graphEdgeColorCombo->addItem("Expert Info",   QVariant(7));  /* appended: saved indexes stay valid */
     m_graphEdgeColorCombo->setToolTip(
         "Edge colour encoding:\n"
         "  Protocol: application protocol (same palette as circle view)\n"
-        "  TCP Health: green=healthy / yellow=moderate / orange=degraded / red=unhealthy\n"
+        "  TCP Quality: 0-100 score from Wireshark TCP analysis (resets, retransmissions, zero window, handshake RTT):\n"
+        "      green=excellent (80+) / yellow-green=good (60-79) / orange=fair (40-59) / red=poor (<40) / grey=not TCP\n"
+        "  Expert Info: worst Wireshark expert severity: red=error / orange=warning / yellow=note / green=none\n"
         "  Anomaly Score: green=normal / yellow=noteworthy / orange=suspicious / red=anomalous\n"
         "  Response Time: green=<5ms / yellow-green=5–50ms / yellow=50–200ms / orange=200–500ms / red=>500ms\n"
         "  Throughput: blue=<10KB/s / green=10–100KB/s / yellow=100KB–1MB/s / orange=1–10MB/s / red=>10MB/s\n"
@@ -2608,13 +2611,15 @@ void MainWindow::onLineClicked(comm_pair_t *pair, const QPoint &globalPos)
 
     /* In graph view: show the score button immediately as "Calculating…" so the user
      * knows it's coming; the deferred lambda below will enable it with final data. */
-    if (m_graphWidget && m_viewStack && m_viewStack->currentIndex() == 2)
+    /* Score / expert details work in every view (they no longer depend on the graph layout) */
+    const bool wantScores = m_graphWidget && !m_wifiMode;
+    if (wantScores)
         m_connectionPopup->showScoreBtnCalculating();
 
     m_connectionPopup->show();
 
     /* Defer score computation to after first paint — keeps popup snappy on large traces */
-    if (m_graphWidget && m_viewStack && m_viewStack->currentIndex() == 2) {
+    if (wantScores) {
         QPointer<ConnectionPopup> safePopup(m_connectionPopup);
         QTimer::singleShot(0, this, [this, pair, reversePair, safePopup]() {
             if (!safePopup) return;
@@ -3292,7 +3297,12 @@ void MainWindow::onHelpClicked()
         "The graph controls row (Edge, Node, Layout, Re-layout, Zoom) appears while in Graph mode.</p>"
         "<p style='margin-left: 0; padding-left: 0; font-weight: normal;'>"
         "&bull; <b>Edge: Protocol</b> — lines colored by dominant application protocol (same palette as circle view)<br/>"
-        "&bull; <b>Edge: TCP Health</b> — green=healthy / yellow=moderate / orange=degraded / red=unhealthy<br/>"
+        "&bull; <b>Edge: TCP Quality</b> — 0-100 score from Wireshark's TCP analysis over both directions: "
+        "abrupt resets, endpoint retransmission rate, zero-window events and SYN&rarr;SYN/ACK time. "
+        "green=excellent (80+) / yellow-green=good / orange=fair / red=poor (&lt;40) / grey=not TCP. "
+        "Capture duplicates (same SEQ and IP ID, e.g. SPAN) are not counted as retransmissions<br/>"
+        "&bull; <b>Edge: Expert Info</b> — worst Wireshark expert severity on the connection: "
+        "red=error / orange=warning / yellow=note / green=none<br/>"
         "&bull; <b>Edge: Anomaly Score</b> — green=clean / yellow=noteworthy / orange=suspicious / red=anomalous<br/>"
         "&bull; <b>Edge: Response Time</b> — green=&lt;5ms / yellow-green=5-50ms / yellow=50-200ms / orange=200-500ms / red=&gt;500ms<br/>"
         "&bull; <b>Edge: Throughput</b> — blue=&lt;10KB/s / green=10-100KB/s / yellow=100KB-1MB/s / orange=1-10MB/s / red=&gt;10MB/s<br/>"
@@ -3313,10 +3323,12 @@ void MainWindow::onHelpClicked()
         "&bull; <b>Pan</b>: middle-mouse drag <i>or</i> hold Space then left-drag<br/>"
         "&bull; <b>Move node</b>: left-drag a node"
         "</p>"
-        "<p style='font-weight: normal;'>In <b>TCP Health</b> or <b>Anomaly Score</b> edge mode, "
-        "clicking a line opens the Connection Details popup with an additional <b>Score</b> button "
-        "in the header. Click Score to see a breakdown of every signal that contributed to the rating "
-        "with its direction (+/-) and percentage. "
+        "<p style='font-weight: normal;'>Clicking a connection (in any view) opens the Connection Details popup "
+        "with a <b>Score</b> button in the header. It shows the TCP Quality score with every penalty and how it is "
+        "calculated, TCP analysis counters (Wireshark-flagged vs. endpoint retransmissions, capture duplicates, "
+        "lost segments, duplicate ACKs, resets by type, unanswered SYNs), the Wireshark <b>Expert Info</b> found on "
+        "the connection with a short explanation of common messages and a button to filter those packets, "
+        "and the Anomaly score breakdown. "
         "For TCP connections the Score breakdown also shows TCP Window statistics: "
         "min/max/average window size, zero-window event count, and maximum zero-window stall duration. "
         "For full scoring algorithm details see <b>graph-scores.md</b> in the repository.</p>"
@@ -3340,12 +3352,12 @@ void MainWindow::onHelpClicked()
         "      node role (Internal / External / Broadcast) gives instant topology context</td>"
         "</tr>"
         "<tr>"
-        "  <td><b>Force-directed</b></td><td>TCP Health</td><td>Role</td>"
+        "  <td><b>Force-directed</b></td><td>TCP Quality</td><td>Role</td>"
         "  <td>Performance triage — red/orange edges stand out in the organic layout; "
         "      quickly locate degraded connections without knowing the topology in advance</td>"
         "</tr>"
         "<tr>"
-        "  <td><b>Hierarchical</b></td><td>TCP Health</td><td>Service / Port</td>"
+        "  <td><b>Hierarchical</b></td><td>TCP Quality</td><td>Service / Port</td>"
         "  <td>Tier-by-tier health check — four fixed tiers (External → Gateway → Server → Client) "
         "      show exactly which layer has unhealthy connections; service colour on nodes "
         "      identifies the affected application</td>"
@@ -3386,7 +3398,7 @@ void MainWindow::onHelpClicked()
         "      node protocol colour shows what application is responsible</td>"
         "</tr>"
         "<tr>"
-        "  <td><b>Concentric</b></td><td>TCP Health</td><td>Role</td>"
+        "  <td><b>Concentric</b></td><td>TCP Quality</td><td>Role</td>"
         "  <td>Infrastructure health at a glance — inner-ring nodes are the busiest; "
         "      red/orange edges show where health degrades under load</td>"
         "</tr>"
@@ -3969,7 +3981,9 @@ void MainWindow::onSavePDFClicked()
                         case GraphWidget::COLOR_PROTOCOL:
                             modeLabel = "Edge colour — Protocol:"; break;
                         case GraphWidget::COLOR_TCP_HEALTH:
-                            modeLabel = "Edge colour — TCP Health Score:"; break;
+                            modeLabel = "Edge colour — TCP Quality Score:"; break;
+                        case GraphWidget::COLOR_EXPERT:
+                            modeLabel = "Edge colour — Wireshark Expert Info:"; break;
                         case GraphWidget::COLOR_ANOMALY:
                             modeLabel = "Edge colour — Anomaly Score:"; break;
                         case GraphWidget::COLOR_RESPONSE_TIME:
@@ -3992,11 +4006,20 @@ void MainWindow::onSavePDFClicked()
                             break;
                         case GraphWidget::COLOR_TCP_HEALTH:
                             ly = drawSwatches(0, ly, vizW, {
-                                {"Healthy (≥0.75)",   QColor( 39,174, 96)},
-                                {"Moderate (≥0.50)",  QColor(241,196, 15)},
-                                {"Degraded (≥0.28)",  QColor(230,126, 34)},
-                                {"Unhealthy (<0.28)", QColor(231, 76, 60)},
+                                {"Excellent (80+)",   QColor( 39,174, 96)},
+                                {"Good (60–79)",      QColor(160,210, 40)},
+                                {"Fair (40–59)",      QColor(230,126, 34)},
+                                {"Poor (<40)",        QColor(231, 76, 60)},
+                                {"Not TCP",           QColor(160,160,160)},
                             }, mm(30));
+                            break;
+                        case GraphWidget::COLOR_EXPERT:
+                            ly = drawSwatches(0, ly, vizW, {
+                                {"Error",             QColor(231, 76, 60)},
+                                {"Warning",           QColor(230,126, 34)},
+                                {"Note",              QColor(241,196, 15)},
+                                {"None / chat",       QColor( 39,174, 96)},
+                            }, mm(26));
                             break;
                         case GraphWidget::COLOR_ANOMALY:
                             ly = drawSwatches(0, ly, vizW, {
@@ -6175,6 +6198,23 @@ void MainWindow::showThresholdGroupEditor(const QString &groupName)
     auto *sb_hs_ports_high     = addInt(hsForm, "High port diversity — -25%:",                  working.hs_ports_high,     1,  100, isBuiltIn);
     auto *sb_hs_ports_elevated = addInt(hsForm, "Elevated port diversity — -10%:",              working.hs_ports_elevated, 1,   50, isBuiltIn);
     main->addWidget(hsGrp);
+    /* Since v0.6 the TCP edge colour is the TCP Quality score from Wireshark's
+     * TCP analysis; these heuristic thresholds are kept only so saved profiles
+     * stay readable. */
+    hsGrp->setVisible(false);
+    {
+        QGroupBox *tqGrp = new QGroupBox("TCP Quality Score (fixed weights)");
+        QVBoxLayout *tqLay = new QVBoxLayout(tqGrp);
+        QLabel *tqLbl = new QLabel(
+            "100 points minus: abrupt reset &minus;40 &middot; endpoint retransmissions "
+            "&minus;2.5 per 1&nbsp;% of packets (max &minus;40) &middot; zero window &minus;4 each "
+            "(max &minus;25) &middot; SYN&rarr;SYN/ACK over 100 / 200 / 500&nbsp;ms &minus;5 / &minus;15 / &minus;30.<br/>"
+            "Grades: Excellent 80+, Good 60+, Fair 40+, Poor below 40.");
+        tqLbl->setWordWrap(true);
+        tqLbl->setTextFormat(Qt::RichText);
+        tqLay->addWidget(tqLbl);
+        main->addWidget(tqGrp);
+    }
 
     /* ── Response Time section ── */
     QGroupBox *rtGrp = new QGroupBox("Response Time Bins (ms)");
@@ -9173,8 +9213,8 @@ ConnectionPopup::ConnectionPopup(comm_pair_t *pair, comm_pair_t *reversePair, gb
     m_scoreBtn = new QPushButton("Calculating\u2026", this);
     m_scoreBtn->setFixedHeight(22);
     m_scoreBtn->setEnabled(false);
-    m_scoreBtn->setToolTip("Show TCP Health and Anomaly score breakdown for this connection");
-    m_scoreBtn->setVisible(false);  /* shown only in graph view — made visible by onLineClicked */
+    m_scoreBtn->setToolTip("TCP Quality score, Wireshark Expert Info and Anomaly score for this connection");
+    m_scoreBtn->setVisible(false);  /* made visible by onLineClicked (not in Wi-Fi mode) */
     if (dark) {
         m_scoreBtn->setStyleSheet(
             "QPushButton { background:#3a5a3a; color:#8eff8e; border:1px solid #4a7a4a;"
@@ -9449,6 +9489,46 @@ void ConnectionPopup::setGraphScores(qreal healthScore, qreal anomalyScore,
      * The button lambda must not access m_pair — it can become dangling
      * by the time the user clicks (new capture file, pair refresh, etc.). */
     m_hasTcpData = m_pair && m_pair->has_tcp;
+
+    /* TCP quality and expert info over both directions */
+    packet_analyzer_tcp_quality(m_pair, m_reversePair, &m_quality);
+    for (int i = 0; i < PC_EXPERT_SEV_COUNT; i++)
+        m_expertCounts[i] = (m_pair ? m_pair->expert_count[i] : 0) +
+                            (m_reversePair ? m_reversePair->expert_count[i] : 0);
+    m_expertRows.clear();
+    m_expertRowsOmitted = 0;
+    m_expertFilter.clear();
+    if (m_pair) {
+        GList *el = packet_analyzer_expert_list(m_pair, m_reversePair);
+        for (GList *it = el; it; it = it->next) {
+            const pc_expert_type_t *t = (const pc_expert_type_t *)it->data;
+            if (m_expertRows.size() >= 30) { m_expertRowsOmitted++; continue; }
+            ExpertRow r;
+            r.sev        = t->sev;
+            r.count      = t->count;
+            r.firstFrame = t->first_frame;
+            r.key        = QString::fromUtf8(t->key);
+            r.summary    = QString::fromUtf8(t->summary);
+            r.group      = QString::fromUtf8(packet_analyzer_expert_group_name(t->group));
+            const char *meaning = nullptr, *harmless = nullptr;
+            if (t->sev >= PC_EXPERT_SEV_NOTE &&
+                packet_analyzer_expert_guide(t->key, &meaning, &harmless)) {
+                r.meaning  = QString::fromUtf8(meaning);
+                r.harmless = QString::fromUtf8(harmless);
+            }
+            m_expertRows.append(r);
+        }
+        packet_analyzer_free_expert_list(el);
+
+        /* Filter: this connection's packets with a note, warning or error */
+        QString a = extractRawMAC(QString::fromUtf8(m_pair->src_addr));
+        QString b = extractRawMAC(QString::fromUtf8(m_pair->dst_addr));
+        bool mac = (a.count(':') == 5 && b.count(':') == 5);
+        bool v6  = !mac && a.contains(':');
+        QString fld = mac ? "eth.addr" : (v6 ? "ipv6.addr" : "ip.addr");
+        m_expertFilter = QString("%1 == %2 && %1 == %3 && _ws.expert.severity >= 0x400000")
+                         .arg(fld, a, b);
+    }
     m_rttMin = m_rttAvg = m_rttMax = -1.0;
     m_fwdBps = m_revBps = 0.0;
 
@@ -9517,28 +9597,31 @@ void ConnectionPopup::setGraphScores(qreal healthScore, qreal anomalyScore,
 
         auto *dlg = new QDialog(this);
         dlg->setAttribute(Qt::WA_DeleteOnClose);
-        dlg->setWindowTitle("Score Breakdown");
-        dlg->setMinimumSize(420, 300);
-        dlg->resize(520, 420);
+        dlg->setWindowTitle("Connection Quality & Expert Info");
+        dlg->setMinimumSize(460, 320);
+        dlg->resize(680, 640);
         dlg->setSizeGripEnabled(true);
 
         QVBoxLayout *dlgLayout = new QVBoxLayout(dlg);
 
-        auto *browser = new QTextEdit(dlg);
+        auto *browser = new QTextBrowser(dlg);
         browser->setReadOnly(true);
+        browser->setOpenLinks(false);
+        {
+            const QString expertFilter = m_expertFilter;   /* copy: no m_pair access later */
+            connect(browser, &QTextBrowser::anchorClicked, dlg, [expertFilter](const QUrl &url) {
+                if (url.toString() == QLatin1String("pc:expertfilter") && !expertFilter.isEmpty()) {
+                    QByteArray f = expertFilter.toUtf8();
+                    plugin_if_apply_filter(f.constData(), true);
+                }
+            });
+        }
         if (dark) {
             browser->setStyleSheet("QTextEdit { background:#2b2b2b; color:#e0e0e0; border:none; font-size:12px; }");
         } else {
             browser->setStyleSheet("QTextEdit { background:#fff; color:#222; border:none; font-size:12px; }");
         }
 
-        /* Helper: health label + colour */
-        auto healthLabel = [](qreal hs) -> QString {
-            if      (hs >= 0.75) return "<span style='color:#27ae60;'>&#9646; Healthy</span>";
-            else if (hs >= 0.50) return "<span style='color:#f1c40f;'>&#9646; Moderate</span>";
-            else if (hs >= 0.28) return "<span style='color:#e67e22;'>&#9646; Degraded</span>";
-            else                 return "<span style='color:#e74c3c;'>&#9646; Unhealthy</span>";
-        };
         auto anomalyLabel = [](qreal as) -> QString {
             if      (as <= 0.12) return "<span style='color:#27ae60;'>&#9646; Clean</span>";
             else if (as <= 0.30) return "<span style='color:#f1c40f;'>&#9646; Noteworthy</span>";
@@ -9589,9 +9672,6 @@ void ConnectionPopup::setGraphScores(qreal healthScore, qreal anomalyScore,
         QString headingStyle = QString("font-size:13px; font-weight:bold; color:%1; "
                                        "margin-top:10px; margin-bottom:4px;")
                                .arg(dark ? "#e0e0e0" : "#222");
-        QString baselineNote = QString("<p style='color:%1; font-size:11px; margin:4px 0;'>"
-                                       "Baseline: 50% (adjusted by signals below)</p>")
-                               .arg(dark ? "#888" : "#777");
 
         /* ── Format helpers for metrics ── */
         auto fmtRtt = [](qreal ms) -> QString {
@@ -9706,18 +9786,155 @@ void ConnectionPopup::setGraphScores(qreal healthScore, qreal anomalyScore,
         html += (dark ? "#444" : "#ddd");
         html += ";'/>";
 
-        /* ── TCP Health section ── */
-        html += QString("<p style='%1'>TCP Health Score: %2%  &nbsp; %3</p>")
-                .arg(headingStyle)
-                .arg(qRound(m_graphHealthScore * 100))
-                .arg(healthLabel(m_graphHealthScore));
-        if (!m_hasTcpData) {
+        /* ── TCP Quality section ── */
+        const QString muted   = dark ? "#888"    : "#666";
+        const QString border  = dark ? "#3a3a3a" : "#eeeeee";
+        const QString headBg  = dark ? "#3a3a3a" : "#f0f0f0";
+        const QString headBd  = dark ? "#555"    : "#ccc";
+        const QString badCol  = dark ? "#ff7070" : "#c0392b";
+        auto gradeColor = [](int score) -> QString {
+            if (score >= PC_TCPQ_EXCELLENT_MIN) return "#27ae60";
+            if (score >= PC_TCPQ_GOOD_MIN)      return "#8fbf20";
+            if (score >= PC_TCPQ_FAIR_MIN)      return "#e67e22";
+            return "#e74c3c";
+        };
+        if (!m_quality.valid) {
+            html += QString("<p style='%1'>TCP Quality: n/a</p>").arg(headingStyle);
             html += QString("<p style='color:%1; font-style:italic;'>"
-                            "No TCP traffic observed on this pair — score is neutral (50%).</p>")
-                    .arg(dark ? "#888" : "#666");
+                            "No TCP segments on this connection.</p>").arg(muted);
         } else {
-            html += baselineNote;
-            html += buildTable(m_healthFactors, true);
+            html += QString("<p style='%1'>TCP Quality: %2/100 &nbsp; "
+                            "<span style='color:%3;'>&#9646; %4</span></p>")
+                    .arg(headingStyle).arg(m_quality.score)
+                    .arg(gradeColor(m_quality.score))
+                    .arg(QString::fromUtf8(m_quality.grade));
+            html += QString("<p style='color:%1; font-size:11px; margin:4px 0;'>"
+                            "100 points minus the penalties below (both directions)</p>").arg(muted);
+            html += QString("<table width='100%' cellspacing='0' cellpadding='4' "
+                            "style='border-collapse:collapse; font-size:12px;'>"
+                            "<tr style='background:%1;'>"
+                            "<th align='left'  style='border-bottom:1px solid %2; padding:4px 6px;'>Factor</th>"
+                            "<th align='left'  style='border-bottom:1px solid %2; padding:4px 6px;'>Measured</th>"
+                            "<th align='right' style='border-bottom:1px solid %2; padding:4px 6px; width:60px;'>Points</th></tr>")
+                    .arg(headBg, headBd);
+            for (int i = 0; i < m_quality.n_lines; i++) {
+                const pc_score_line_t &l = m_quality.lines[i];
+                bool hit = l.penalty > 0.0;
+                html += QString("<tr><td style='padding:3px 6px; border-bottom:1px solid %1;'>%2"
+                                "<br/><span style='color:%3; font-size:10px;'>%4</span></td>"
+                                "<td style='padding:3px 6px; border-bottom:1px solid %1;'>%5</td>"
+                                "<td align='right' style='padding:3px 6px; border-bottom:1px solid %1;"
+                                " color:%6; font-weight:bold;'>%7</td></tr>")
+                        .arg(border)
+                        .arg(QString::fromUtf8(l.label).toHtmlEscaped())
+                        .arg(muted)
+                        .arg(QString::fromUtf8(l.rule).toHtmlEscaped())
+                        .arg(QString::fromUtf8(l.measured).toHtmlEscaped())
+                        .arg(hit ? badCol : muted)
+                        .arg(hit ? QString("&minus;%1").arg(l.penalty, 0, 'f', l.penalty < 10 ? 1 : 0)
+                                 : QString("0"));
+            }
+            html += "</table>";
+
+            /* TCP analysis counters (not all of them cost points) */
+            auto cnt = [&](const QString &label, guint32 v, const QString &note) -> QString {
+                if (v == 0) return QString();
+                return QString("<tr><td style='padding:2px 6px;'>%1</td>"
+                               "<td align='right' style='padding:2px 6px; font-weight:bold;'>%2</td>"
+                               "<td style='padding:2px 6px; color:%3; font-size:11px;'>%4</td></tr>")
+                       .arg(label).arg(v).arg(muted).arg(note);
+            };
+            QString rows;
+            rows += cnt("Endpoint retransmissions", m_quality.retrans,
+                        QString("same SEQ resent with a new IP ID (%1 fast)").arg(m_quality.fast_retrans));
+            rows += cnt("Flagged by Wireshark as retransmission", m_quality.ws_retrans,
+                        "includes gap-filling segments and capture duplicates");
+            rows += cnt("Capture duplicates (ignored)", m_quality.capture_dup,
+                        "same SEQ and same IP ID: the capture saw the datagram twice (SPAN / tap)");
+            rows += cnt("Spurious retransmissions", m_quality.spurious, "data was already ACKed");
+            rows += cnt("Previous segment not captured", m_quality.lost_segment, "gap in the sequence numbers");
+            rows += cnt("ACKed unseen segment", m_quality.ack_lost, "capture loss or asymmetric path");
+            rows += cnt("Duplicate ACKs", m_quality.dup_ack, "");
+            rows += cnt("Out-of-order", m_quality.out_of_order, "");
+            rows += cnt("Zero window", m_quality.zero_window, "receiver buffer full");
+            rows += cnt("Window full", m_quality.window_full, "");
+            rows += cnt("Abrupt resets", m_quality.rst_abort, "RST after the handshake (not web teardown)");
+            rows += cnt("Refused connections", m_quality.rst_refused, "RST answered the SYN");
+            rows += cnt("Web teardown resets", m_quality.rst_teardown, "HTTP(S) closed by RST after the response; not penalised");
+            rows += cnt("Unanswered SYNs", m_quality.syn_unanswered, "no SYN/ACK in the capture");
+            rows += cnt("Unexpected FIN", m_quality.fin_unexpected, "FIN answered a SYN");
+            rows += cnt("Keep-alives", m_quality.keep_alive, "");
+            if (!rows.isEmpty()) {
+                html += QString("<p style='color:%1; font-size:11px; margin:8px 0 2px 0;'>"
+                                "TCP analysis (%2 segments)</p>").arg(muted).arg(m_quality.packets);
+                html += "<table cellspacing='0' cellpadding='2' style='font-size:12px;'>" + rows + "</table>";
+            }
+        }
+
+        html += "<hr style='margin:12px 0; border:0; border-top:1px solid ";
+        html += (dark ? "#444" : "#ddd");
+        html += ";'/>";
+
+        /* ── Wireshark Expert Info section ── */
+        {
+            guint32 nErr  = m_expertCounts[PC_EXPERT_SEV_ERROR];
+            guint32 nWarn = m_expertCounts[PC_EXPERT_SEV_WARN];
+            guint32 nNote = m_expertCounts[PC_EXPERT_SEV_NOTE];
+            guint32 nChat = m_expertCounts[PC_EXPERT_SEV_CHAT];
+            html += QString("<p style='%1'>Wireshark Expert Info</p>").arg(headingStyle);
+            if (m_expertRows.isEmpty()) {
+                html += QString("<p style='color:%1; font-style:italic;'>"
+                                "No expert items on this connection.</p>").arg(muted);
+            } else {
+                html += QString("<p style='font-size:12px; margin:2px 0 6px 0;'>"
+                                "<span style='color:#e74c3c;'>&#9679;</span> %1 error(s) &nbsp; "
+                                "<span style='color:#e67e22;'>&#9679;</span> %2 warning(s) &nbsp; "
+                                "<span style='color:#d4ac0d;'>&#9679;</span> %3 note(s) &nbsp; "
+                                "<span style='color:%5;'>%4 chat</span></p>")
+                        .arg(nErr).arg(nWarn).arg(nNote).arg(nChat).arg(muted);
+                if (!m_expertFilter.isEmpty() && (nErr + nWarn + nNote) > 0)
+                    html += "<p style='font-size:12px; margin:2px 0 8px 0;'>"
+                            "<a href='pc:expertfilter'>Show these packets in Wireshark</a></p>";
+                auto sevColor = [](int sev) -> QString {
+                    switch (sev) {
+                    case PC_EXPERT_SEV_ERROR: return "#e74c3c";
+                    case PC_EXPERT_SEV_WARN:  return "#e67e22";
+                    case PC_EXPERT_SEV_NOTE:  return "#d4ac0d";
+                    default:                  return "#888888";
+                    }
+                };
+                html += QString("<table width='100%' cellspacing='0' cellpadding='4' "
+                                "style='border-collapse:collapse; font-size:12px;'>"
+                                "<tr style='background:%1;'>"
+                                "<th align='left'  style='border-bottom:1px solid %2; padding:4px 6px;'>Severity</th>"
+                                "<th align='right' style='border-bottom:1px solid %2; padding:4px 6px;'>Count</th>"
+                                "<th align='left'  style='border-bottom:1px solid %2; padding:4px 6px;'>Message</th></tr>")
+                        .arg(headBg, headBd);
+                for (const ExpertRow &r : m_expertRows) {
+                    QString field = r.key.startsWith("msg:") ? r.group
+                                  : QString("%1 &middot; %2").arg(r.key.toHtmlEscaped(), r.group);
+                    QString detail = QString("<br/><span style='color:%1; font-size:10px;'>%2"
+                                             " &middot; first in frame %3</span>")
+                                     .arg(muted, field).arg(r.firstFrame);
+                    if (!r.meaning.isEmpty())
+                        detail += QString("<br/><span style='font-size:11px;'>%1</span>"
+                                          "<br/><span style='color:%2; font-size:11px;'><i>Often harmless:</i> %3</span>")
+                                  .arg(r.meaning.toHtmlEscaped(), muted, r.harmless.toHtmlEscaped());
+                    html += QString("<tr><td style='padding:3px 6px; border-bottom:1px solid %1; color:%2;"
+                                    " font-weight:bold; vertical-align:top;'>%3</td>"
+                                    "<td align='right' style='padding:3px 6px; border-bottom:1px solid %1;"
+                                    " vertical-align:top;'>%4</td>"
+                                    "<td style='padding:3px 6px; border-bottom:1px solid %1;'>%5%6</td></tr>")
+                            .arg(border, sevColor(r.sev))
+                            .arg(QString::fromUtf8(packet_analyzer_expert_sev_name(r.sev)))
+                            .arg(r.count)
+                            .arg(r.summary.toHtmlEscaped(), detail);
+                }
+                html += "</table>";
+                if (m_expertRowsOmitted > 0)
+                    html += QString("<p style='color:%1; font-size:11px;'>+ %2 more expert type(s) not shown</p>")
+                            .arg(muted).arg(m_expertRowsOmitted);
+            }
         }
 
         html += "<hr style='margin:12px 0; border:0; border-top:1px solid ";
@@ -9741,8 +9958,9 @@ void ConnectionPopup::setGraphScores(qreal healthScore, qreal anomalyScore,
         }
 
         html += QString("<p style='color:%1; font-size:10px; margin-top:12px;'>"
-                        "Note: Scores are inferred from aggregate statistics (bytes, packets, ports).<br/>"
-                        "TCP flag-level data (SYN/RST/FIN counts) is not available in this view.</p>")
+                        "TCP Quality and Expert Info come from Wireshark's own dissection and TCP analysis "
+                        "of this capture (display filter applied, if any). The Anomaly score is inferred "
+                        "from aggregate statistics (bytes, packets, ports).</p>")
                 .arg(dark ? "#666" : "#999");
 
         html += "</body></html>";
