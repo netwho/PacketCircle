@@ -26,9 +26,8 @@
 #include <QMessageBox>
 #include <QDebug>
 #include <wsutil/wslog.h>
-#include <epan/plugin_if.h>
+#include "pc_ws_compat.h"   /* plugin_if.h + cfile.h, per Wireshark version */
 #include <epan/frame_data.h>
-#include <cfile.h>
 
 #define WS_LOG_DOMAIN "circle_vis"
 

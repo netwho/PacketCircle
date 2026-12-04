@@ -84,8 +84,7 @@
 #include <QDialogButtonBox>
 #include <QProcess>
 #include <QTemporaryFile>
-#include <epan/plugin_if.h>
-#include <cfile.h>
+#include "pc_ws_compat.h"   /* plugin_if.h + cfile.h, per Wireshark version */
 
 extern "C" void* extract_capture_file(capture_file *cf, void *user_data);
 

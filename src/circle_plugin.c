@@ -25,9 +25,8 @@
 #include <epan/proto.h>
 #include <epan/tap.h>
 #include <epan/capture_dissectors.h>
-#include <epan/plugin_if.h>
+#include "pc_ws_compat.h"   /* plugin_if.h + cfile.h, per Wireshark version */
 #include <wsutil/wslog.h>
-#include <cfile.h>
 
 #ifdef __APPLE__
 #include <dlfcn.h>
@@ -136,8 +135,13 @@ static void prefs_changed_cb(void)
 /* Menu item handle */
 static ext_menu_t *circle_vis_menu = NULL;
 
-/* Plugin registration - called from plugin.c */
-void proto_register_circle_vis(void)
+/* Shared registration body.
+ * Wireshark <= 4.6: called from proto_register_circle_vis() (epan plugin).
+ * Wireshark >= 5.0: called from uiqt_register_circle_vis() (UI plugin). In 5.0
+ * the menu/plugin_if API lives in libuiqt_plugin and only UI-type plugins get
+ * it; they are registered after epan_init(), which is fine here because
+ * PacketCircle registers no header fields and no preferences. */
+static void circle_vis_register(void)
 {
 #ifdef __APPLE__
     pin_dso();
@@ -185,10 +189,24 @@ void proto_register_circle_vis(void)
     packet_analyzer_init();
 }
 
+#if PC_WS_AT_LEAST(5, 0)
+/* Wireshark 5.x UI plugin entry point (found by make-plugin-reg.py, type plugin_ui) */
+void uiqt_register_circle_vis(void)
+{
+    circle_vis_register();
+}
+#else
+/* Wireshark 4.x epan plugin entry points (found by make-plugin-reg.py, type plugin) */
+void proto_register_circle_vis(void)
+{
+    circle_vis_register();
+}
+
 void proto_reg_handoff_circle_vis(void)
 {
     /* Handoff registration - called after all plugins are loaded */
 }
+#endif
 
 /* Plugin cleanup (called when plugin is unloaded) */
 #if 0

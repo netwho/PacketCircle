@@ -1,4 +1,4 @@
-# CMakeLists.txt for PacketCircle plugin (Wireshark 4.6.x compatible)
+# CMakeLists.txt for PacketCircle plugin (Wireshark 4.x and 5.x)
 # This plugin creates a custom window showing communication pairs in a circle visualization
 # github.com/netwho/PackCircle
 
@@ -11,11 +11,24 @@ set_module_info(packetcircle 0 5 4 0)
 SET(CMAKE_AUTOMOC ON)
 SET(CMAKE_AUTORCC ON)
 
-# Find required packages
-if(USE_qt6)
-    set(qtver "6")
-else()
+# Wireshark 5.0 dropped Qt 5 (and the USE_qt6 option). Use Qt 5 only when an
+# older Wireshark tree was explicitly configured with USE_qt6=OFF.
+if(DEFINED USE_qt6 AND NOT USE_qt6)
     set(qtver "5")
+else()
+    set(qtver "6")
+endif()
+
+# Wireshark 5.0 moved the menu / plugin_if API into libuiqt_plugin and added a
+# dedicated UI plugin type (installed to plugins/<ver>/ui instead of .../epan).
+if(PROJECT_MAJOR_VERSION GREATER_EQUAL 5)
+    set(PC_PLUGIN_REGTYPE plugin_ui)
+    set(PC_PLUGIN_TYPE    ui)
+    set(PC_PLUGIN_EXTRA_LIBS uiqt_plugin)
+else()
+    set(PC_PLUGIN_REGTYPE plugin)
+    set(PC_PLUGIN_TYPE    epan)
+    set(PC_PLUGIN_EXTRA_LIBS "")
 endif()
 
 find_package(Qt${qtver} REQUIRED COMPONENTS Core Widgets Gui Network)
@@ -76,6 +89,7 @@ set(PLUGIN_HEADERS
     circle_plugin.h
     ui_main_window.h
     ui_bridge.h
+    pc_ws_compat.h
 )
 
 # Include directories
@@ -112,19 +126,20 @@ set_source_files_properties(
     COMPILE_FLAGS "${WERROR_COMMON_FLAGS}"
 )
 
-# Register plugin files (required for Wireshark 4.6.x epan plugin type)
+# Register plugin files (plugin = epan type for 4.x, plugin_ui = UI type for 5.x)
 register_plugin_files(plugin.c
-    plugin
+    ${PC_PLUGIN_REGTYPE}
     ${DISSECTOR_SRC}
 )
 
-# Create Wireshark plugin library (epan type for 4.6.x)
-add_wireshark_plugin_library(${PLUGIN_NAME} epan)
+# Create Wireshark plugin library
+add_wireshark_plugin_library(${PLUGIN_NAME} ${PC_PLUGIN_TYPE})
 
 # Link libraries
 target_link_libraries(${PLUGIN_NAME}
     epan
     wiretap
+    ${PC_PLUGIN_EXTRA_LIBS}
     Qt${qtver}::Core
     Qt${qtver}::Widgets
     Qt${qtver}::Gui
@@ -132,4 +147,4 @@ target_link_libraries(${PLUGIN_NAME}
 )
 
 # Install plugin
-install_plugin(${PLUGIN_NAME} epan)
+install_plugin(${PLUGIN_NAME} ${PC_PLUGIN_TYPE})

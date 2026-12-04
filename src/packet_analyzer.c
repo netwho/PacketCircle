@@ -47,8 +47,7 @@
 #include <wsutil/wmem/wmem_miscutl.h>
 #include <wsutil/wmem/wmem_list.h>
 #include <wsutil/wslog.h>
-#include <epan/plugin_if.h>
-#include <cfile.h>
+#include "pc_ws_compat.h"   /* plugin_if.h + cfile.h, per Wireshark version */
 
 /* Wireshark 4.6+ changed several wiretap/epan APIs:
  * - wtap_rec_init() gained a cap_len parameter
@@ -56,7 +55,7 @@
  * - epan_dissect_run_with_taps() no longer takes a tvbuff_t*
  * For Wireshark 4.4.x and earlier, we need the old-style calls.
  */
-#if VERSION_MINOR < 6
+#if !PC_WS_AT_LEAST(4, 6)
 #include <wsutil/buffer.h>
 #endif
 #ifdef __cplusplus
@@ -985,7 +984,7 @@ static gboolean detect_wifi_monitor_capture(capture_file *cf)
             if (!fdata || fdata->file_off < 0)
                 continue;
             int err = 0; gchar *err_info = NULL; wtap_rec rec; gboolean ok;
-#if VERSION_MINOR >= 6
+#if PC_WS_AT_LEAST(4, 6)
             wtap_rec_init(&rec, fdata->cap_len);
             ok = wtap_seek_read(cf->provider.wth, fdata->file_off, &rec, &err, &err_info);
             if (ok) {
@@ -1004,7 +1003,7 @@ static gboolean detect_wifi_monitor_capture(capture_file *cf)
 #endif
                 if (edt->tree && tree_contains_wifi(edt->tree, 0)) {
                     epan_dissect_free(edt);
-#if VERSION_MINOR >= 6
+#if PC_WS_AT_LEAST(4, 6)
                     wtap_rec_cleanup(&rec);
 #else
                     wtap_rec_cleanup(&rec);
@@ -1016,7 +1015,7 @@ static gboolean detect_wifi_monitor_capture(capture_file *cf)
                 }
                 epan_dissect_reset(edt);
             }
-#if VERSION_MINOR >= 6
+#if PC_WS_AT_LEAST(4, 6)
             wtap_rec_cleanup(&rec);
 #else
             wtap_rec_cleanup(&rec);
@@ -1532,7 +1531,7 @@ analysis_result_t* packet_analyzer_analyze(capture_file *cf, gboolean use_mac)
                 
                 /* Initialize rec and read packet data from file.
                  * The API differs between Wireshark 4.4.x and 4.6+. */
-#if VERSION_MINOR >= 6
+#if PC_WS_AT_LEAST(4, 6)
                 /* Wireshark 4.6+ API: buffer is embedded in wtap_rec */
                 wtap_rec_init(&rec, fdata->cap_len);
                 
@@ -1819,7 +1818,7 @@ typedef struct {
  * parameter (value_offset) in Wireshark 4.6.                          */
 static void fill_label_compat(field_info *fi, gchar *buf)
 {
-#if VERSION_MINOR >= 6
+#if PC_WS_AT_LEAST(4, 6)
     size_t val_off = 0;
     proto_item_fill_label(fi, buf, &val_off);
 #else
@@ -2081,7 +2080,7 @@ tls_info_t* packet_analyzer_extract_tls_info(capture_file *cf,
         wtap_rec rec;
         gboolean read_ok;
 
-#if VERSION_MINOR >= 6
+#if PC_WS_AT_LEAST(4, 6)
         wtap_rec_init(&rec, fdata->cap_len);
         read_ok = wtap_seek_read(cf->provider.wth, fdata->file_off, &rec, &err, &err_info_str);
         if (read_ok) {
@@ -2123,7 +2122,7 @@ tls_info_t* packet_analyzer_extract_tls_info(capture_file *cf,
                 }
 
                 epan_dissect_reset(edt);
-#if VERSION_MINOR >= 6
+#if PC_WS_AT_LEAST(4, 6)
         }
         wtap_rec_cleanup(&rec);
 #else
@@ -2320,7 +2319,7 @@ http_info_t* packet_analyzer_extract_http_info(capture_file *cf,
         wtap_rec rec;
         gboolean read_ok;
 
-#if VERSION_MINOR >= 6
+#if PC_WS_AT_LEAST(4, 6)
         wtap_rec_init(&rec, fdata->cap_len);
         read_ok = wtap_seek_read(cf->provider.wth, fdata->file_off, &rec, &err, &err_info_str);
         if (read_ok) {
@@ -2363,7 +2362,7 @@ http_info_t* packet_analyzer_extract_http_info(capture_file *cf,
                 }
 
                 epan_dissect_reset(edt);
-#if VERSION_MINOR >= 6
+#if PC_WS_AT_LEAST(4, 6)
         }
         wtap_rec_cleanup(&rec);
 #else
@@ -2615,7 +2614,7 @@ smb_info_t* packet_analyzer_extract_smb_info(capture_file *cf,
         wtap_rec rec;
         gboolean read_ok;
 
-#if VERSION_MINOR >= 6
+#if PC_WS_AT_LEAST(4, 6)
         wtap_rec_init(&rec, fdata->cap_len);
         read_ok = wtap_seek_read(cf->provider.wth, fdata->file_off, &rec, &err, &err_info_str);
         if (read_ok) {
@@ -2657,7 +2656,7 @@ smb_info_t* packet_analyzer_extract_smb_info(capture_file *cf,
                 }
 
                 epan_dissect_reset(edt);
-#if VERSION_MINOR >= 6
+#if PC_WS_AT_LEAST(4, 6)
         }
         wtap_rec_cleanup(&rec);
 #else
@@ -2849,7 +2848,7 @@ kerberos_info_t* packet_analyzer_extract_kerberos_info(capture_file *cf,
         wtap_rec rec;
         gboolean read_ok;
 
-#if VERSION_MINOR >= 6
+#if PC_WS_AT_LEAST(4, 6)
         wtap_rec_init(&rec, fdata->cap_len);
         read_ok = wtap_seek_read(cf->provider.wth, fdata->file_off, &rec, &err, &err_info_str);
         if (read_ok) {
@@ -2891,7 +2890,7 @@ kerberos_info_t* packet_analyzer_extract_kerberos_info(capture_file *cf,
                 }
 
                 epan_dissect_reset(edt);
-#if VERSION_MINOR >= 6
+#if PC_WS_AT_LEAST(4, 6)
         }
         wtap_rec_cleanup(&rec);
 #else
@@ -3181,7 +3180,7 @@ email_info_t* packet_analyzer_extract_email_info(capture_file *cf,
         wtap_rec rec;
         gboolean read_ok;
 
-#if VERSION_MINOR >= 6
+#if PC_WS_AT_LEAST(4, 6)
         wtap_rec_init(&rec, fdata->cap_len);
         read_ok = wtap_seek_read(cf->provider.wth, fdata->file_off, &rec, &err, &err_info_str);
         if (read_ok) {
@@ -3228,7 +3227,7 @@ email_info_t* packet_analyzer_extract_email_info(capture_file *cf,
                 }
 
                 epan_dissect_reset(edt);
-#if VERSION_MINOR >= 6
+#if PC_WS_AT_LEAST(4, 6)
         }
         wtap_rec_cleanup(&rec);
 #else
@@ -3602,7 +3601,7 @@ sql_info_t* packet_analyzer_extract_sql_info(capture_file *cf,
         wtap_rec rec;
         gboolean read_ok;
 
-#if VERSION_MINOR >= 6
+#if PC_WS_AT_LEAST(4, 6)
         wtap_rec_init(&rec, fdata->cap_len);
         read_ok = wtap_seek_read(cf->provider.wth, fdata->file_off, &rec, &err, &err_info_str);
         if (read_ok) {
@@ -3646,7 +3645,7 @@ sql_info_t* packet_analyzer_extract_sql_info(capture_file *cf,
                 }
 
                 epan_dissect_reset(edt);
-#if VERSION_MINOR >= 6
+#if PC_WS_AT_LEAST(4, 6)
         }
         wtap_rec_cleanup(&rec);
 #else
@@ -3882,7 +3881,7 @@ voip_info_t* packet_analyzer_extract_voip_info(capture_file *cf,
         wtap_rec rec;
         gboolean read_ok;
 
-#if VERSION_MINOR >= 6
+#if PC_WS_AT_LEAST(4, 6)
         wtap_rec_init(&rec, fdata->cap_len);
         read_ok = wtap_seek_read(cf->provider.wth, fdata->file_off, &rec, &err, &err_info_str);
         if (read_ok) {
@@ -3926,7 +3925,7 @@ voip_info_t* packet_analyzer_extract_voip_info(capture_file *cf,
                 }
 
                 epan_dissect_reset(edt);
-#if VERSION_MINOR >= 6
+#if PC_WS_AT_LEAST(4, 6)
         }
         wtap_rec_cleanup(&rec);
 #else
@@ -4125,7 +4124,7 @@ l2_info_t* packet_analyzer_extract_l2_info(capture_file *cf,
         wtap_rec rec;
         gboolean read_ok;
 
-#if VERSION_MINOR >= 6
+#if PC_WS_AT_LEAST(4, 6)
         wtap_rec_init(&rec, fdata->cap_len);
         read_ok = wtap_seek_read(cf->provider.wth, fdata->file_off, &rec, &err, &err_info_str);
         if (read_ok) {
@@ -4157,7 +4156,7 @@ l2_info_t* packet_analyzer_extract_l2_info(capture_file *cf,
                     }
                 }
                 epan_dissect_reset(edt);
-#if VERSION_MINOR >= 6
+#if PC_WS_AT_LEAST(4, 6)
         }
         wtap_rec_cleanup(&rec);
 #else
@@ -4369,7 +4368,7 @@ stp_info_t* packet_analyzer_extract_stp_info(capture_file *cf,
         wtap_rec rec;
         gboolean read_ok;
 
-#if VERSION_MINOR >= 6
+#if PC_WS_AT_LEAST(4, 6)
         wtap_rec_init(&rec, fdata->cap_len);
         read_ok = wtap_seek_read(cf->provider.wth, fdata->file_off, &rec, &err, &err_info_str);
         if (read_ok) {
@@ -4401,7 +4400,7 @@ stp_info_t* packet_analyzer_extract_stp_info(capture_file *cf,
                     }
                 }
                 epan_dissect_reset(edt);
-#if VERSION_MINOR >= 6
+#if PC_WS_AT_LEAST(4, 6)
         }
         wtap_rec_cleanup(&rec);
 #else
@@ -4542,7 +4541,7 @@ lldp_info_t* packet_analyzer_extract_lldp_info(capture_file *cf,
         wtap_rec rec;
         gboolean read_ok;
 
-#if VERSION_MINOR >= 6
+#if PC_WS_AT_LEAST(4, 6)
         wtap_rec_init(&rec, fdata->cap_len);
         read_ok = wtap_seek_read(cf->provider.wth, fdata->file_off, &rec, &err, &err_info_str);
         if (read_ok) {
@@ -4574,7 +4573,7 @@ lldp_info_t* packet_analyzer_extract_lldp_info(capture_file *cf,
                     }
                 }
                 epan_dissect_reset(edt);
-#if VERSION_MINOR >= 6
+#if PC_WS_AT_LEAST(4, 6)
         }
         wtap_rec_cleanup(&rec);
 #else
@@ -4701,7 +4700,7 @@ lacp_info_t* packet_analyzer_extract_lacp_info(capture_file *cf,
         wtap_rec rec;
         gboolean read_ok;
 
-#if VERSION_MINOR >= 6
+#if PC_WS_AT_LEAST(4, 6)
         wtap_rec_init(&rec, fdata->cap_len);
         read_ok = wtap_seek_read(cf->provider.wth, fdata->file_off, &rec, &err, &err_info_str);
         if (read_ok) {
@@ -4733,7 +4732,7 @@ lacp_info_t* packet_analyzer_extract_lacp_info(capture_file *cf,
                     }
                 }
                 epan_dissect_reset(edt);
-#if VERSION_MINOR >= 6
+#if PC_WS_AT_LEAST(4, 6)
         }
         wtap_rec_cleanup(&rec);
 #else
@@ -4838,7 +4837,7 @@ vlan_info_t* packet_analyzer_extract_vlan_info(capture_file *cf,
         wtap_rec rec;
         gboolean read_ok;
 
-#if VERSION_MINOR >= 6
+#if PC_WS_AT_LEAST(4, 6)
         wtap_rec_init(&rec, fdata->cap_len);
         read_ok = wtap_seek_read(cf->provider.wth, fdata->file_off, &rec, &err, &err_info_str);
         if (read_ok) {
@@ -4873,7 +4872,7 @@ vlan_info_t* packet_analyzer_extract_vlan_info(capture_file *cf,
                     }
                 }
                 epan_dissect_reset(edt);
-#if VERSION_MINOR >= 6
+#if PC_WS_AT_LEAST(4, 6)
         }
         wtap_rec_cleanup(&rec);
 #else
@@ -5025,7 +5024,7 @@ eap_info_t* packet_analyzer_extract_eap_info(capture_file *cf,
         wtap_rec rec;
         gboolean read_ok;
 
-#if VERSION_MINOR >= 6
+#if PC_WS_AT_LEAST(4, 6)
         wtap_rec_init(&rec, fdata->cap_len);
         read_ok = wtap_seek_read(cf->provider.wth, fdata->file_off, &rec, &err, &err_info_str);
         if (read_ok) {
@@ -5057,7 +5056,7 @@ eap_info_t* packet_analyzer_extract_eap_info(capture_file *cf,
                     }
                 }
                 epan_dissect_reset(edt);
-#if VERSION_MINOR >= 6
+#if PC_WS_AT_LEAST(4, 6)
         }
         wtap_rec_cleanup(&rec);
 #else
@@ -5161,7 +5160,7 @@ static void walk_macsec_proto_tree(proto_node *node, macsec_walk_ctx_t *ctx, int
             gint remaining  = tvb_reported_length_remaining(fi->ds_tvb, sectag_off);
 
             if (remaining >= 6) {
-                guint8 tci_an = tvb_get_guint8(fi->ds_tvb, sectag_off);
+                guint8 tci_an = tvb_get_uint8(fi->ds_tvb, sectag_off);
                 /* byte 1 = Short Length (skip), bytes 2-5 = Packet Number */
                 guint32 pn = tvb_get_ntohl(fi->ds_tvb, sectag_off + 2);
 
@@ -5183,7 +5182,7 @@ static void walk_macsec_proto_tree(proto_node *node, macsec_walk_ctx_t *ctx, int
                 if (ctx->info->sci_present && remaining >= 14) {
                     guint8 s[8];
                     for (int i = 0; i < 8; i++)
-                        s[i] = tvb_get_guint8(fi->ds_tvb, sectag_off + 6 + i);
+                        s[i] = tvb_get_uint8(fi->ds_tvb, sectag_off + 6 + i);
                     gchar sci_str[30];
                     g_snprintf(sci_str, sizeof(sci_str),
                                "%02X:%02X:%02X:%02X:%02X:%02X/%04X",
@@ -5239,7 +5238,7 @@ macsec_info_t* packet_analyzer_extract_macsec_info(capture_file *cf,
         wtap_rec rec;
         gboolean read_ok;
 
-#if VERSION_MINOR >= 6
+#if PC_WS_AT_LEAST(4, 6)
         wtap_rec_init(&rec, fdata->cap_len);
         read_ok = wtap_seek_read(cf->provider.wth, fdata->file_off, &rec, &err, &err_info_str);
         if (read_ok) {
@@ -5275,7 +5274,7 @@ macsec_info_t* packet_analyzer_extract_macsec_info(capture_file *cf,
                     }
                 }
                 epan_dissect_reset(edt);
-#if VERSION_MINOR >= 6
+#if PC_WS_AT_LEAST(4, 6)
         }
         wtap_rec_cleanup(&rec);
 #else
@@ -5445,7 +5444,7 @@ arp_info_t* packet_analyzer_extract_arp_info(capture_file *cf,
         wtap_rec rec;
         gboolean read_ok;
 
-#if VERSION_MINOR >= 6
+#if PC_WS_AT_LEAST(4, 6)
         wtap_rec_init(&rec, fdata->cap_len);
         read_ok = wtap_seek_read(cf->provider.wth, fdata->file_off, &rec, &err, &err_info_str);
         if (read_ok) {
@@ -5473,7 +5472,7 @@ arp_info_t* packet_analyzer_extract_arp_info(capture_file *cf,
                         arp_packets++;
                 }
                 epan_dissect_reset(edt);
-#if VERSION_MINOR >= 6
+#if PC_WS_AT_LEAST(4, 6)
         }
         wtap_rec_cleanup(&rec);
 #else
@@ -5773,7 +5772,7 @@ dhcp_info_t* packet_analyzer_extract_dhcp_info(capture_file *cf,
         wtap_rec rec;
         gboolean read_ok;
 
-#if VERSION_MINOR >= 6
+#if PC_WS_AT_LEAST(4, 6)
         wtap_rec_init(&rec, fdata->cap_len);
         read_ok = wtap_seek_read(cf->provider.wth, fdata->file_off, &rec, &err, &err_info_str);
         if (read_ok) {
@@ -5801,7 +5800,7 @@ dhcp_info_t* packet_analyzer_extract_dhcp_info(capture_file *cf,
                     }
                 }
                 epan_dissect_reset(edt);
-#if VERSION_MINOR >= 6
+#if PC_WS_AT_LEAST(4, 6)
         }
         wtap_rec_cleanup(&rec);
 #else
@@ -6142,7 +6141,7 @@ dns_info_t* packet_analyzer_extract_dns_info(capture_file *cf,
         wtap_rec rec;
         gboolean read_ok;
 
-#if VERSION_MINOR >= 6
+#if PC_WS_AT_LEAST(4, 6)
         wtap_rec_init(&rec, fdata->cap_len);
         read_ok = wtap_seek_read(cf->provider.wth, fdata->file_off, &rec, &err, &err_info_str);
         if (read_ok) {
@@ -6188,7 +6187,7 @@ dns_info_t* packet_analyzer_extract_dns_info(capture_file *cf,
                     }
                 }
                 epan_dissect_reset(edt);
-#if VERSION_MINOR >= 6
+#if PC_WS_AT_LEAST(4, 6)
         }
         wtap_rec_cleanup(&rec);
 #else
@@ -6410,7 +6409,7 @@ icmp_info_t* packet_analyzer_extract_icmp_info(capture_file *cf,
         wtap_rec rec;
         gboolean read_ok;
 
-#if VERSION_MINOR >= 6
+#if PC_WS_AT_LEAST(4, 6)
         wtap_rec_init(&rec, fdata->cap_len);
         read_ok = wtap_seek_read(cf->provider.wth, fdata->file_off, &rec, &err, &err_info_str);
         if (read_ok) {
@@ -6449,7 +6448,7 @@ icmp_info_t* packet_analyzer_extract_icmp_info(capture_file *cf,
                         walk_icmp_proto_tree(edt->tree, info, 0);
                 }
                 epan_dissect_reset(edt);
-#if VERSION_MINOR >= 6
+#if PC_WS_AT_LEAST(4, 6)
         }
         wtap_rec_cleanup(&rec);
 #else
@@ -6732,7 +6731,7 @@ ldap_info_t* packet_analyzer_extract_ldap_info(capture_file *cf,
         wtap_rec rec;
         gboolean read_ok;
 
-#if VERSION_MINOR >= 6
+#if PC_WS_AT_LEAST(4, 6)
         wtap_rec_init(&rec, fdata->cap_len);
         read_ok = wtap_seek_read(cf->provider.wth, fdata->file_off, &rec, &err, &err_info_str);
         if (read_ok) {
@@ -6784,7 +6783,7 @@ ldap_info_t* packet_analyzer_extract_ldap_info(capture_file *cf,
                     }
                 }
                 epan_dissect_reset(edt);
-#if VERSION_MINOR >= 6
+#if PC_WS_AT_LEAST(4, 6)
         }
         wtap_rec_cleanup(&rec);
 #else
@@ -7052,7 +7051,7 @@ snmp_info_t* packet_analyzer_extract_snmp_info(capture_file *cf,
         wtap_rec rec;
         gboolean read_ok;
 
-#if VERSION_MINOR >= 6
+#if PC_WS_AT_LEAST(4, 6)
         wtap_rec_init(&rec, fdata->cap_len);
         read_ok = wtap_seek_read(cf->provider.wth, fdata->file_off, &rec, &err, &err_info_str);
         if (read_ok) {
@@ -7101,7 +7100,7 @@ snmp_info_t* packet_analyzer_extract_snmp_info(capture_file *cf,
                     }
                 }
                 epan_dissect_reset(edt);
-#if VERSION_MINOR >= 6
+#if PC_WS_AT_LEAST(4, 6)
         }
         wtap_rec_cleanup(&rec);
 #else
@@ -7342,7 +7341,7 @@ syslog_info_t* packet_analyzer_extract_syslog_info(capture_file *cf,
         wtap_rec rec;
         gboolean read_ok;
 
-#if VERSION_MINOR >= 6
+#if PC_WS_AT_LEAST(4, 6)
         wtap_rec_init(&rec, fdata->cap_len);
         read_ok = wtap_seek_read(cf->provider.wth, fdata->file_off, &rec, &err, &err_info_str);
         if (read_ok) {
@@ -7390,7 +7389,7 @@ syslog_info_t* packet_analyzer_extract_syslog_info(capture_file *cf,
                     }
                 }
                 epan_dissect_reset(edt);
-#if VERSION_MINOR >= 6
+#if PC_WS_AT_LEAST(4, 6)
         }
         wtap_rec_cleanup(&rec);
 #else
@@ -7799,7 +7798,7 @@ ssh_info_t* packet_analyzer_extract_ssh_info(capture_file *cf,
         wtap_rec rec;
         gboolean read_ok;
 
-#if VERSION_MINOR >= 6
+#if PC_WS_AT_LEAST(4, 6)
         wtap_rec_init(&rec, fdata->cap_len);
         read_ok = wtap_seek_read(cf->provider.wth, fdata->file_off, &rec, &err, &err_info_str);
         if (read_ok) {
@@ -7850,7 +7849,7 @@ ssh_info_t* packet_analyzer_extract_ssh_info(capture_file *cf,
                     }
                 }
                 epan_dissect_reset(edt);
-#if VERSION_MINOR >= 6
+#if PC_WS_AT_LEAST(4, 6)
         }
         wtap_rec_cleanup(&rec);
 #else
@@ -8045,7 +8044,7 @@ ftp_info_t* packet_analyzer_extract_ftp_info(capture_file *cf,
         wtap_rec rec;
         gboolean read_ok;
 
-#if VERSION_MINOR >= 6
+#if PC_WS_AT_LEAST(4, 6)
         wtap_rec_init(&rec, fdata->cap_len);
         read_ok = wtap_seek_read(cf->provider.wth, fdata->file_off, &rec, &err, &err_info_str);
         if (read_ok) {
@@ -8092,7 +8091,7 @@ ftp_info_t* packet_analyzer_extract_ftp_info(capture_file *cf,
                     }
                 }
                 epan_dissect_reset(edt);
-#if VERSION_MINOR >= 6
+#if PC_WS_AT_LEAST(4, 6)
         }
         wtap_rec_cleanup(&rec);
 #else
@@ -8286,7 +8285,7 @@ telnet_info_t* packet_analyzer_extract_telnet_info(capture_file *cf,
         wtap_rec rec;
         gboolean read_ok;
 
-#if VERSION_MINOR >= 6
+#if PC_WS_AT_LEAST(4, 6)
         wtap_rec_init(&rec, fdata->cap_len);
         read_ok = wtap_seek_read(cf->provider.wth, fdata->file_off, &rec, &err, &err_info_str);
         if (read_ok) {
@@ -8331,7 +8330,7 @@ telnet_info_t* packet_analyzer_extract_telnet_info(capture_file *cf,
                     }
                 }
                 epan_dissect_reset(edt);
-#if VERSION_MINOR >= 6
+#if PC_WS_AT_LEAST(4, 6)
         }
         wtap_rec_cleanup(&rec);
 #else
@@ -8490,7 +8489,7 @@ nbns_info_t *packet_analyzer_extract_nbns_info(capture_file *cf,
         int err = 0; gchar *err_info_str = NULL;
         wtap_rec rec; gboolean read_ok;
 
-#if VERSION_MINOR >= 6
+#if PC_WS_AT_LEAST(4, 6)
         wtap_rec_init(&rec, fdata->cap_len);
         read_ok = wtap_seek_read(cf->provider.wth, fdata->file_off, &rec, &err, &err_info_str);
         if (read_ok) {
@@ -8535,7 +8534,7 @@ nbns_info_t *packet_analyzer_extract_nbns_info(capture_file *cf,
                     }
                 }
                 epan_dissect_reset(edt);
-#if VERSION_MINOR >= 6
+#if PC_WS_AT_LEAST(4, 6)
         }
         wtap_rec_cleanup(&rec);
 #else
@@ -8667,7 +8666,7 @@ nbdgm_info_t *packet_analyzer_extract_nbdgm_info(capture_file *cf,
         int err = 0; gchar *err_info_str = NULL;
         wtap_rec rec; gboolean read_ok;
 
-#if VERSION_MINOR >= 6
+#if PC_WS_AT_LEAST(4, 6)
         wtap_rec_init(&rec, fdata->cap_len);
         read_ok = wtap_seek_read(cf->provider.wth, fdata->file_off, &rec, &err, &err_info_str);
         if (read_ok) {
@@ -8709,7 +8708,7 @@ nbdgm_info_t *packet_analyzer_extract_nbdgm_info(capture_file *cf,
                     }
                 }
                 epan_dissect_reset(edt);
-#if VERSION_MINOR >= 6
+#if PC_WS_AT_LEAST(4, 6)
         }
         wtap_rec_cleanup(&rec);
 #else
@@ -8822,7 +8821,7 @@ nbss_info_t *packet_analyzer_extract_nbss_info(capture_file *cf,
         int err = 0; gchar *err_info_str = NULL;
         wtap_rec rec; gboolean read_ok;
 
-#if VERSION_MINOR >= 6
+#if PC_WS_AT_LEAST(4, 6)
         wtap_rec_init(&rec, fdata->cap_len);
         read_ok = wtap_seek_read(cf->provider.wth, fdata->file_off, &rec, &err, &err_info_str);
         if (read_ok) {
@@ -8874,7 +8873,7 @@ nbss_info_t *packet_analyzer_extract_nbss_info(capture_file *cf,
                     }
                 }
                 epan_dissect_reset(edt);
-#if VERSION_MINOR >= 6
+#if PC_WS_AT_LEAST(4, 6)
         }
         wtap_rec_cleanup(&rec);
 #else
@@ -9010,7 +9009,7 @@ tcp_stat_info_t *packet_analyzer_extract_tcp_stat_info(capture_file *cf,
         int err = 0; gchar *err_info_str = NULL;
         wtap_rec rec; gboolean read_ok;
 
-#if VERSION_MINOR >= 6
+#if PC_WS_AT_LEAST(4, 6)
         wtap_rec_init(&rec, fdata->cap_len);
         read_ok = wtap_seek_read(cf->provider.wth, fdata->file_off, &rec, &err, &err_info_str);
         if (read_ok) {
@@ -9053,7 +9052,7 @@ tcp_stat_info_t *packet_analyzer_extract_tcp_stat_info(capture_file *cf,
                     }
                 }
                 epan_dissect_reset(edt);
-#if VERSION_MINOR >= 6
+#if PC_WS_AT_LEAST(4, 6)
         }
         wtap_rec_cleanup(&rec);
 #else
@@ -9149,7 +9148,7 @@ udp_stat_info_t *packet_analyzer_extract_udp_stat_info(capture_file *cf,
         int err = 0; gchar *err_info_str = NULL;
         wtap_rec rec; gboolean read_ok;
 
-#if VERSION_MINOR >= 6
+#if PC_WS_AT_LEAST(4, 6)
         wtap_rec_init(&rec, fdata->cap_len);
         read_ok = wtap_seek_read(cf->provider.wth, fdata->file_off, &rec, &err, &err_info_str);
         if (read_ok) {
@@ -9199,7 +9198,7 @@ udp_stat_info_t *packet_analyzer_extract_udp_stat_info(capture_file *cf,
                     }
                 }
                 epan_dissect_reset(edt);
-#if VERSION_MINOR >= 6
+#if PC_WS_AT_LEAST(4, 6)
         }
         wtap_rec_cleanup(&rec);
 #else
