@@ -104,6 +104,20 @@ public:
                         gdouble zeroWinMaxDurMs = 0.0);
     void showScoreBtnCalculating(); /**< Show button as disabled "Calculating…" before scores arrive */
 
+    /* Conversations that "Compare" may offer as side B (both directions of each connection) */
+    struct CompareChoice { comm_pair_t *a; comm_pair_t *b; };
+    void setCompareChoices(const QList<CompareChoice> &c) { m_compareChoices = c; }
+
+    /* Docked mode (native-app style side panel): the panel stays until closed with the
+     * close button / Esc / another connection is opened.  While docked, the hide() and
+     * deleteLater() calls that the info-dialog code makes after each action are ignored
+     * (they used to dismiss the old popup). closePanel() really closes it. */
+    void setDocked(bool d) { m_docked = d; }
+    bool isDocked() const  { return m_docked; }
+    void closePanel()      { m_docked = false; QWidget::hide(); QObject::deleteLater(); }
+    void hide()            { if (!m_docked) QWidget::hide(); }
+    void deleteLater()     { if (!m_docked) QObject::deleteLater(); }
+
 protected:
     void enterEvent(QEnterEvent *event) override;
     void leaveEvent(QEvent *event) override;
@@ -149,6 +163,10 @@ private:
     void showNbdgmInfoForRow(int row);
     void showNbssInfoForRow(int row);
     void showTcpStatInfoForRow(int row);
+    GPtrArray *loadFlowsForRow(int row, bool payload);   /* one capture pass; caller frees */
+    void showFollowForRow(int row);        /* native Follow TCP dialog */
+    void showTcpStatsForRow(int row);      /* TCP statistics, health metrics and charts */
+    void showCompareForRow(int row);       /* compare two conversations of this capture */
     void showUdpStatInfoForRow(int row);
     void showProtocolInfoBrowserForRow(int row);
     void onMacTableContextMenu(const QPoint &pos);
@@ -157,6 +175,9 @@ private:
     static QString wifiPhyName(guint8 phy);
     static QString wifiReasonCodeText(guint16 reason);
 
+    bool m_docked = false;
+    QList<CompareChoice> m_compareChoices;
+    QLabel *m_qualityLabel = nullptr;   /* "Quality 87 Excellent · Expert: ..." line */
     comm_pair_t *m_pair;        /* Primary pair (clicked direction) */
     comm_pair_t *m_reversePair; /* Reverse direction (may be NULL) */
     gboolean m_useMAC;
@@ -266,6 +287,10 @@ public slots:
     void onPairSelectionChanged(QList<comm_pair_t*> selected);
     void onNodeVisibilityToggle(QList<comm_pair_t*> pairs, bool enable);
     void onPairListItemChanged(QListWidgetItem *item);
+    void dockConnectionPanel();      /* place the connection panel at the right edge of the view area */
+    void closeConnectionPanel();
+    void onPairListItemEntered(QListWidgetItem *item);   /* hover -> glow the line in the circle */
+    void onPairListSelectionChanged();                   /* selected rows -> steady glow + filter source */
     void onProtocolCheckboxToggled(const QString &protocol, bool checked);
     void onProtocolCategoryToggled(const QString &category, const QStringList &protocols, bool checked);
     void onTableCheckboxToggled(comm_pair_t *pair, bool checked);
@@ -304,6 +329,8 @@ private:
     void relayoutControls();
     QString createFilterString();
     QList<comm_pair_t*> getActivePairsForFilter() const;
+    QList<QListWidgetItem*> selectedPairListItems() const;
+    static QSet<comm_pair_t*> pairsOfItem(const QListWidgetItem *item);
     void applySearchFilter(const QString &query);
     void applyAsDisplayFilter(const QString &filter);
     void enterSearchOverrideMode(const QList<comm_pair_t*> &matches, const QString &query);

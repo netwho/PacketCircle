@@ -46,6 +46,9 @@ public:
     void setMaxPairs(guint max_pairs);
     void setUseBytes(gboolean use_bytes);
     void setSelectedPairs(QList<comm_pair_t*> selected);
+    /* Pair-list integration: hovered row (transient glow) and selected rows (steady glow) */
+    void setHoveredPairs(const QSet<comm_pair_t*> &pairs);
+    void setPinnedPairs(const QSet<comm_pair_t*> &pairs);
     void setVisiblePairs(QSet<comm_pair_t*> visible);
     void setShowLineThickness(gboolean show_thickness);
     void setProtocolFilter(QSet<QString> enabled_protocols);
@@ -133,6 +136,8 @@ private:
     QHash<QString, NodeStats> m_nodeStats;
     QHash<QString, QList<comm_pair_t*>> m_nodePairs;
     QList<comm_pair_t*> m_selected_pairs;  /* Pairs selected for blinking highlight */
+    QSet<comm_pair_t*> m_hover_pairs;    /* rows hovered in the pair list */
+    QSet<comm_pair_t*> m_pinned_pairs;   /* rows selected in the pair list */
     QSet<comm_pair_t*> m_visible_pairs;  /* Pairs that should be visible (empty = hide all) */
     QSet<QString> m_enabled_protocols;  /* Protocols to show (empty = show all) */
     QSet<QString> m_highlighted_labels;

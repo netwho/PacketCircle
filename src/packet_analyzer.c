@@ -315,6 +315,7 @@ typedef struct {
     gboolean a_retrans, a_fast, a_spurious, a_zero_window, a_lost, a_ack_lost;
     gboolean a_dup_ack, a_ooo, a_window_full, a_keep_alive, a_duplicate_packet;
     gdouble  ack_rtt_ms;  gboolean ack_rtt_found;   /* tcp.analysis.ack_rtt */
+    const guint8 *payload; guint32 payload_len;     /* tcp.payload (points into the tree; copy before reset) */
 
     comm_pair_t *pair;          /* where expert items are recorded                 */
     guint32  frame_num;
@@ -532,6 +533,13 @@ static void pc_walk_packet_tree(proto_node *node, pc_pkt_ctx_t *ctx, int depth)
                         ctx->srcport = fvalue_get_uinteger(PC_FI_VALUE(fi));
                     } else if (strcmp(f, "dstport") == 0) {
                         ctx->dstport = fvalue_get_uinteger(PC_FI_VALUE(fi));
+                    } else if (strcmp(f, "payload") == 0) {
+#if PC_WS_AT_LEAST(4, 6)
+                        if (!ctx->payload) {
+                            ctx->payload     = fvalue_get_bytes_data(PC_FI_VALUE(fi));
+                            ctx->payload_len = (guint32)fvalue_get_bytes_size(PC_FI_VALUE(fi));
+                        }
+#endif
                     } else if (strcmp(f, "analysis.ack_rtt") == 0) {
                         const nstime_t *t = fvalue_get_time(PC_FI_VALUE(fi));
                         if (t && !ctx->ack_rtt_found) {
@@ -9530,6 +9538,163 @@ tcp_stat_info_t *packet_analyzer_extract_tcp_stat_info(capture_file *cf,
 void packet_analyzer_free_tcp_stat_info(tcp_stat_info_t *info)
 {
     g_free(info);
+}
+
+/* ═══════════════════════════════════════════════════════════════════════════
+ * TCP flows (native Follow TCP + TCP statistics)
+ * ═══════════════════════════════════════════════════════════════════════════ */
+
+#define PC_FLOW_PAYLOAD_CAP (4u * 1024u * 1024u)   /* stored payload per connection */
+
+static void pc_flow_free(gpointer p)
+{
+    pc_tcp_flow_t *f = (pc_tcp_flow_t *)p;
+    if (!f) return;
+    g_free(f->client_addr);
+    g_free(f->server_addr);
+    if (f->segs)    g_array_free(f->segs, TRUE);
+    if (f->rtt)     g_array_free(f->rtt, TRUE);
+    if (f->payload) g_byte_array_free(f->payload, TRUE);
+    g_free(f);
+}
+
+void packet_analyzer_free_tcp_flows(GPtrArray *flows)
+{
+    if (flows) g_ptr_array_free(flows, TRUE);   /* element destroy func frees each flow */
+}
+
+static gint pc_flow_cmp(gconstpointer a, gconstpointer b)
+{
+    const pc_tcp_flow_t *x = *(pc_tcp_flow_t * const *)a, *y = *(pc_tcp_flow_t * const *)b;
+    return (x->stream > y->stream) - (x->stream < y->stream);
+}
+
+GPtrArray *packet_analyzer_extract_tcp_flows(capture_file *cf, const gchar *addr_a,
+                                             const gchar *addr_b, guint16 port,
+                                             gboolean addr_is_mac, guint max_flows,
+                                             gboolean want_payload)
+{
+    if (!cf || cf->state != FILE_READ_DONE || !cf->provider.frames || cf->count == 0)
+        return NULL;
+    if (!addr_a || !addr_b) return NULL;
+
+    GPtrArray *flows = g_ptr_array_new_with_free_func(pc_flow_free);
+    GHashTable *by_stream = g_hash_table_new(g_direct_hash, g_direct_equal);
+    epan_dissect_t *edt = epan_dissect_new(cf->epan, TRUE, TRUE);
+
+    for (guint32 framenum = 1; framenum <= cf->count; framenum++) {
+        frame_data *fdata = frame_data_sequence_find(cf->provider.frames, framenum);
+        if (!fdata || fdata->file_off < 0) continue;
+        if (cf->dfilter && !fdata->passed_dfilter) continue;
+        if ((framenum % 1500) == 0) circle_vis_pump_events();
+
+        int err = 0; gchar *err_info_str = NULL;
+        wtap_rec rec; gboolean read_ok;
+#if PC_WS_AT_LEAST(4, 6)
+        wtap_rec_init(&rec, fdata->cap_len);
+        read_ok = wtap_seek_read(cf->provider.wth, fdata->file_off, &rec, &err, &err_info_str);
+        if (read_ok) {
+            int fts = wtap_file_type_subtype(cf->provider.wth);
+            epan_dissect_run(edt, fts, &rec, fdata, NULL);
+#else
+        {
+            Buffer buf; ws_buffer_init(&buf, fdata->cap_len);
+            wtap_rec_init(&rec);
+            read_ok = wtap_seek_read(cf->provider.wth, fdata->file_off, &rec, &buf, &err, &err_info_str);
+            if (read_ok) {
+                int fts = wtap_file_type_subtype(cf->provider.wth);
+                tvbuff_t *tvb = tvb_new_real_data(ws_buffer_start_ptr(&buf),
+                                                  rec.rec_header.packet_header.caplen,
+                                                  rec.rec_header.packet_header.len);
+                epan_dissect_run(edt, fts, &rec, tvb, fdata, NULL);
+#endif
+                if (edt->pi.ptype == PT_TCP && edt->tree) {
+                    gchar pkt_src[MAX_ADDR_STR_LEN], pkt_dst[MAX_ADDR_STR_LEN];
+                    if (addr_is_mac) {
+                        address_to_str_buf(&edt->pi.dl_src, pkt_src, sizeof(pkt_src));
+                        address_to_str_buf(&edt->pi.dl_dst, pkt_dst, sizeof(pkt_dst));
+                    } else {
+                        address_to_str_buf(&edt->pi.net_src, pkt_src, sizeof(pkt_src));
+                        address_to_str_buf(&edt->pi.net_dst, pkt_dst, sizeof(pkt_dst));
+                    }
+                    gboolean addr_ok =
+                        (g_strcmp0(pkt_src, addr_a) == 0 && g_strcmp0(pkt_dst, addr_b) == 0) ||
+                        (g_strcmp0(pkt_src, addr_b) == 0 && g_strcmp0(pkt_dst, addr_a) == 0);
+                    guint32 sp = edt->pi.srcport, dp = edt->pi.destport;
+                    gboolean port_ok = (port == 0) || (sp == port || dp == port);
+
+                    if (addr_ok && port_ok) {
+                        pc_pkt_ctx_t pctx;
+                        memset(&pctx, 0, sizeof pctx);
+                        pctx.frame_num = framenum;
+                        pc_walk_packet_tree((proto_node *)edt->tree, &pctx, 0);
+
+                        guint32 stream = pctx.stream_found ? pctx.stream : 0;
+                        pc_tcp_flow_t *fl = (pc_tcp_flow_t *)g_hash_table_lookup(by_stream, GUINT_TO_POINTER(stream + 1));
+                        const guint32 fl_flags = pctx.flags_found ? pctx.flags : 0;
+                        if (!fl && flows->len < max_flows) {
+                            fl = g_new0(pc_tcp_flow_t, 1);
+                            fl->stream = stream;
+                            fl->segs    = g_array_new(FALSE, TRUE, sizeof(pc_flow_seg_t));
+                            fl->rtt     = g_array_new(FALSE, FALSE, sizeof(pc_flow_pt_t));
+                            fl->payload = g_byte_array_new();
+                            gboolean syn = (fl_flags & PC_TCP_FLAG_SYN) != 0, ack = (fl_flags & PC_TCP_FLAG_ACK) != 0;
+                            gboolean src_is_client = (syn && !ack) ? TRUE : (syn && ack) ? FALSE : (sp >= dp);
+                            fl->client_addr = g_strdup(src_is_client ? pkt_src : pkt_dst);
+                            fl->client_port = (guint16)(src_is_client ? sp : dp);
+                            fl->server_addr = g_strdup(src_is_client ? pkt_dst : pkt_src);
+                            fl->server_port = (guint16)(src_is_client ? dp : sp);
+                            g_hash_table_insert(by_stream, GUINT_TO_POINTER(stream + 1), fl);
+                            g_ptr_array_add(flows, fl);
+                        }
+                        if (fl) {
+                            pc_flow_seg_t sg;
+                            memset(&sg, 0, sizeof sg);
+                            sg.frame   = framenum;
+                            sg.ts      = nstime_to_sec(&fdata->abs_ts);
+                            sg.dir     = (g_strcmp0(pkt_src, fl->client_addr) == 0 && sp == fl->client_port) ? 0 : 1;
+                            sg.flags   = (guint8)(fl_flags & 0xff);
+                            sg.len     = pctx.len;
+                            sg.seq     = pctx.seq_found ? pctx.seq : 0;
+                            sg.retrans = (pctx.a_retrans || pctx.a_fast || pctx.a_spurious) ? 1 : 0;
+                            fl->bytes[sg.dir] += pctx.len;
+                            if (sg.retrans) fl->retrans++;
+                            if (want_payload && pctx.payload && pctx.payload_len > 0 && !sg.retrans &&
+                                !pctx.a_duplicate_packet) {
+                                if (fl->payload->len + pctx.payload_len <= PC_FLOW_PAYLOAD_CAP) {
+                                    sg.payload_off = fl->payload->len;
+                                    sg.payload_len = pctx.payload_len;
+                                    g_byte_array_append(fl->payload, pctx.payload, pctx.payload_len);
+                                } else {
+                                    fl->truncated = TRUE;
+                                }
+                            }
+                            g_array_append_val(fl->segs, sg);
+                            if (pctx.ack_rtt_found) {
+                                pc_flow_pt_t pt = { sg.ts, pctx.ack_rtt_ms };
+                                g_array_append_val(fl->rtt, pt);
+                            }
+                        }
+                    }
+                }
+                epan_dissect_reset(edt);
+#if PC_WS_AT_LEAST(4, 6)
+        }
+        wtap_rec_cleanup(&rec);
+#else
+            }
+            wtap_rec_cleanup(&rec);
+            ws_buffer_free(&buf);
+        }
+#endif
+        if (err_info_str) g_free(err_info_str);
+    }
+
+    epan_dissect_free(edt);
+    g_hash_table_destroy(by_stream);
+    g_ptr_array_sort(flows, pc_flow_cmp);
+    if (flows->len == 0) { packet_analyzer_free_tcp_flows(flows); return NULL; }
+    return flows;
 }
 
 /* ═══════════════════════════════════════════════════════════════════════════

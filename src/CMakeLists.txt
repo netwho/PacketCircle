@@ -5,7 +5,7 @@
 include(WiresharkPlugin)
 
 # Plugin name and version info (major minor micro extra)
-set_module_info(packetcircle 0 6 0 0)
+set_module_info(packetcircle 0 6 1 0)
 
 # Enable Qt MOC and resource compilation
 SET(CMAKE_AUTOMOC ON)

@@ -187,6 +187,20 @@ void CircleWidget::setHighlightedLabels(const QSet<QString> &labels)
     update();
 }
 
+void CircleWidget::setHoveredPairs(const QSet<comm_pair_t*> &pairs)
+{
+    if (pairs == m_hover_pairs) return;
+    m_hover_pairs = pairs;
+    update();
+}
+
+void CircleWidget::setPinnedPairs(const QSet<comm_pair_t*> &pairs)
+{
+    if (pairs == m_pinned_pairs) return;
+    m_pinned_pairs = pairs;
+    update();
+}
+
 void CircleWidget::setVisiblePairs(QSet<comm_pair_t*> visible)
 {
     m_visible_pairs = visible;
@@ -356,6 +370,22 @@ void CircleWidget::drawConnection(QPainter &painter, const NodePosition &src,
     } else {
         /* Fixed thickness when disabled or deemphasized */
         thickness = is_emphasized ? 2.0 : 1.0;
+    }
+
+    /* Pair-list hover / selection and line hover: glow underlay so the line stands out */
+    if (!m_pdfMode) {
+        const bool hov = m_hover_pairs.contains(pair) || pair == m_hoveredLinePair;
+        const bool pin = m_pinned_pairs.contains(pair);
+        if (hov || pin) {
+            QPointF a = getLineHexagonIntersection(src.position, dst.position, src.position, m_node_radius);
+            QPointF b = getLineHexagonIntersection(dst.position, src.position, dst.position, m_node_radius);
+            QColor glow = hov ? QColor(255, 255, 255, 150) : QColor(255, 160, 0, 140);
+            QPen gp(glow, qMax(thickness, 2.0) + (hov ? 8.0 : 6.0));
+            gp.setCapStyle(Qt::RoundCap);
+            painter.setPen(gp);
+            painter.drawLine(a, b);
+            thickness = qMax(thickness, 3.0);
+        }
     }
 
     /* Get connection color — RSSI-based for Wi-Fi, protocol-based otherwise */

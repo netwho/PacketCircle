@@ -2,6 +2,20 @@
 
 All notable changes to PacketCircle will be documented in this file.
 
+## [0.6.1] - 2026-12-05 — Native-style Circle view
+
+### Native-style Circle view (backport from the native app)
+- Conversation list moved to the **left** of the circle (splitter state saved).
+- Hovering a list row highlights the pair's line on the circle; the list supports multi-select
+  (highlighted in orange on the circle) and the selection drives Filter / Apply Filter.
+- Connection details are a **docked panel** at the right edge of the circle (Esc or ✕ closes it)
+  with quality score/grade, expert counts and per-direction summary.
+- Panel buttons: **Filter**, **Follow TCP** (native dialog, reassembled via Wireshark), **TCP Details**,
+  **TCP Stats** (RTT, throughput and sequence charts, percentiles) and **Compare**.
+- **Compare conversations**: diff of two conversations of the same capture (A reference, B suspect)
+  with better/worse verdicts, "show differences only" and a summary.
+- ACK round-trip time per connection collected from `tcp.analysis.ack_rtt`.
+
 ## [0.6.0] - 2026-12-04 — Wireshark 5.0 support, TCP Quality score, Expert Info
 
 ### Wireshark 5.0

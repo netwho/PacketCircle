@@ -12,8 +12,13 @@
 # The universal binary works on both Intel (x86_64) and Apple Silicon (arm64).
 #
 # Plugin directory:
-#   Personal:  ~/.local/lib/wireshark/plugins/<version>/epan/
-#   App bundle: /Applications/Wireshark.app/Contents/PlugIns/wireshark/<version>/epan/
+#   Personal:  ~/.local/lib/wireshark/plugins/<version>/epan/   Wireshark 4.x (epan plugin)
+#              ~/.local/lib/wireshark/plugins/5-0/ui/           Wireshark 5.0 (UI plugin)
+#   App bundle: /Applications/Wireshark.app/Contents/PlugIns/wireshark/<version>/epan/ (4.x) or .../5-0/ui/ (5.0)
+#
+# Binaries per release folder (v.X.Y.Z/):
+#   packetcircle.so        universal build for Wireshark 4.6.x
+#   packetcircle-ws50.so   universal build for Wireshark 5.0.x (from v.0.6.0 on)
 #
 # Usage:
 #   chmod +x install.sh && ./install.sh
@@ -129,9 +134,17 @@ if [ -z "$PLUGIN_PATH_ID" ]; then
     printf "  If the plugin does not load, check Help > About Wireshark > Folders > Personal Plugins\n"
 fi
 
-PERSONAL_PLUGIN_DIR="$HOME/.local/lib/wireshark/plugins/$PLUGIN_PATH_ID/epan"
+# Wireshark 5.0 loads PacketCircle as a UI plugin; 4.x as an epan plugin.
+PLUGIN_TYPE="epan"
+SOURCE_BINARY="$PLUGIN_NAME"          # file name inside the release folder
+if [ "$WS_MAJOR" -ge 5 ] 2>/dev/null; then
+    PLUGIN_TYPE="ui"
+    SOURCE_BINARY="packetcircle-ws50.so"
+fi
+
+PERSONAL_PLUGIN_DIR="$HOME/.local/lib/wireshark/plugins/$PLUGIN_PATH_ID/$PLUGIN_TYPE"
 SYSTEM_PLUGIN_DIR=""
-[ -n "$WIRESHARK_APP" ] && SYSTEM_PLUGIN_DIR="$WIRESHARK_APP/Contents/PlugIns/wireshark/$PLUGIN_PATH_ID/epan"
+[ -n "$WIRESHARK_APP" ] && SYSTEM_PLUGIN_DIR="$WIRESHARK_APP/Contents/PlugIns/wireshark/$PLUGIN_PATH_ID/$PLUGIN_TYPE"
 
 # --- Detect currently installed version ---
 INSTALLED_VERSION=""
@@ -142,7 +155,7 @@ for base in \
     "$HOME/Library/Application Support/Wireshark/plugins" \
     "$HOME/Library/Wireshark/plugins"; do
     [ -d "$base" ] || continue
-    EXTRA_PERSONAL_DIRS="$EXTRA_PERSONAL_DIRS $base/$PLUGIN_PATH_ID/epan"
+    EXTRA_PERSONAL_DIRS="$EXTRA_PERSONAL_DIRS $base/$PLUGIN_PATH_ID/$PLUGIN_TYPE"
 done
 
 for dir in "$PERSONAL_PLUGIN_DIR" $EXTRA_PERSONAL_DIRS "$SYSTEM_PLUGIN_DIR"; do
@@ -225,10 +238,13 @@ case "$VER_CHOICE" in
     *) printf "Invalid choice. Exiting.\n"; exit 1 ;;
 esac
 
-PLUGIN_FILE="$SCRIPT_DIR/v.${SELECTED_VERSION}/$PLUGIN_NAME"
+PLUGIN_FILE="$SCRIPT_DIR/v.${SELECTED_VERSION}/$SOURCE_BINARY"
 
 if [ ! -f "$PLUGIN_FILE" ]; then
     printf "${RED}Error: Binary not found: %s${NC}\n" "$PLUGIN_FILE"
+    if [ "$PLUGIN_TYPE" = "ui" ]; then
+        printf "  v.%s has no Wireshark 5.0 build. Choose a newer version (v.0.6.0 or later).\n" "$SELECTED_VERSION"
+    fi
     exit 1
 fi
 
@@ -263,8 +279,13 @@ if [ "$SELECTED_VERSION" = "$LATEST_VERSION" ]; then
 fi
 
 # --- Compatibility warning ---
-if [ "$WS_MAJOR" != "4" ] || [ "$WS_MINOR" != "6" ]; then
-    printf "\n${YELLOW}Warning: This installer contains binaries built against Wireshark 4.6.x.${NC}\n"
+# Binaries are built for Wireshark 4.6.x (packetcircle.so) and 5.0.x (packetcircle-ws50.so).
+if [ "$PLUGIN_TYPE" = "ui" ] && [ "$WS_MAJOR" = "5" ] && [ "$WS_MINOR" = "0" ]; then
+    :   # exact match with the 5.0 build
+elif [ "$PLUGIN_TYPE" = "epan" ] && [ "$WS_MAJOR" = "4" ] && [ "$WS_MINOR" = "6" ]; then
+    :   # exact match with the 4.6 build
+else
+    printf "\n${YELLOW}Warning: This installer contains binaries built against Wireshark 4.6.x and 5.0.x.${NC}\n"
     printf "  Your version: ${YELLOW}%s${NC}  — plugin may not load.\n" "$WS_VERSION"
     printf "  Install anyway? [y/N]: "
     read -r FORCE
@@ -295,6 +316,22 @@ if [ "$LOC_CHOICE" = "2" ] && [ -n "$SYSTEM_PLUGIN_DIR" ]; then
 else
     INSTALL_DIR="$PERSONAL_PLUGIN_DIR"
     NEED_SUDO=false
+fi
+
+# --- Wireshark 5.0: a copy left in epan/ would be loaded as a dissector plugin and fail ---
+if [ "$PLUGIN_TYPE" = "ui" ]; then
+    for stale in "$HOME/.local/lib/wireshark/plugins/$PLUGIN_PATH_ID/epan/$PLUGIN_NAME" \
+                 "${WIRESHARK_APP:+$WIRESHARK_APP/Contents/PlugIns/wireshark/$PLUGIN_PATH_ID/epan/$PLUGIN_NAME}"; do
+        [ -n "$stale" ] && [ -f "$stale" ] || continue
+        printf "\n${YELLOW}Found an old copy at %s${NC}\n" "$stale"
+        printf "Wireshark 5.0 would try to load it as a dissector plugin and report an error. Remove it? [Y/n]: "
+        read -r RM_STALE
+        RM_STALE=${RM_STALE:-Y}
+        if [ "$RM_STALE" = "y" ] || [ "$RM_STALE" = "Y" ]; then
+            rm -f "$stale" 2>/dev/null || sudo rm -f "$stale"
+            printf "${GREEN}✓${NC} Removed.\n"
+        fi
+    done
 fi
 
 # --- Install binary ---

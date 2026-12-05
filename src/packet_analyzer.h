@@ -1298,6 +1298,44 @@ tcp_stat_info_t *packet_analyzer_extract_tcp_stat_info(capture_file *cf,
                                                         gboolean      addr_is_mac);
 void packet_analyzer_free_tcp_stat_info(tcp_stat_info_t *info);
 
+/* ── Per-connection TCP flows: segments, payload and time series ─────────────
+ * One pass over the capture collects, for every TCP connection (tcp.stream) between
+ * two addresses (optionally one port), the segment list, the payload bytes and the
+ * ACK-RTT samples. Used by the native Follow TCP and TCP statistics dialogs. */
+typedef struct {
+    guint32  frame;
+    gdouble  ts;           /* absolute seconds */
+    guint8   dir;          /* 0 = client -> server, 1 = server -> client */
+    guint8   flags;        /* TCP flags (low 8 bits) */
+    guint8   retrans;      /* Wireshark flagged retransmission / spurious / fast */
+    guint32  len;          /* TCP payload length */
+    guint32  seq;
+    guint32  payload_off;  /* offset into flow->payload, valid when payload_len > 0 */
+    guint32  payload_len;  /* bytes actually stored (0 when payload was not kept) */
+} pc_flow_seg_t;
+
+typedef struct { gdouble ts; gdouble v; } pc_flow_pt_t;   /* ts absolute seconds, v in ms */
+
+typedef struct {
+    guint32     stream;
+    gchar      *client_addr;  guint16 client_port;
+    gchar      *server_addr;  guint16 server_port;
+    GArray     *segs;         /* pc_flow_seg_t */
+    GArray     *rtt;          /* pc_flow_pt_t: ACK round-trip samples (ms) */
+    GByteArray *payload;      /* concatenated stored payload */
+    gboolean    truncated;    /* payload cap reached */
+    guint64     bytes[2];     /* payload bytes per direction (all segments) */
+    guint32     retrans;
+} pc_tcp_flow_t;
+
+/* Returns a GPtrArray of pc_tcp_flow_t* sorted by stream number (free with
+ * packet_analyzer_free_tcp_flows), or NULL. port == 0 matches every port. */
+GPtrArray *packet_analyzer_extract_tcp_flows(capture_file *cf, const gchar *addr_a,
+                                             const gchar *addr_b, guint16 port,
+                                             gboolean addr_is_mac, guint max_flows,
+                                             gboolean want_payload);
+void packet_analyzer_free_tcp_flows(GPtrArray *flows);
+
 /* ── Generic UDP Transport Statistics ───────────────────────────────────
  * Payload-level stats (datagram sizes, direction counts) for any pair/port */
 typedef struct _udp_stat_info {

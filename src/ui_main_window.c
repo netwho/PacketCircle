@@ -28,6 +28,16 @@
 #include <QGroupBox>
 #include <QButtonGroup>
 #include <QSplitter>
+#include <QShortcut>
+#include <QClipboard>
+#include <QComboBox>
+#include <QGridLayout>
+#include <QCheckBox>
+#include <functional>
+#include <cmath>
+#include <QFile>
+#include <numeric>
+#include <algorithm>
 #include <QListWidget>
 #include <QTableWidget>
 #include <QAbstractItemView>
@@ -89,7 +99,7 @@
 extern "C" void* extract_capture_file(capture_file *cf, void *user_data);
 
 /* ── Plugin version — single source of truth ───────────────────────────── */
-static constexpr char PC_VERSION[] = "v.0.6.0";
+static constexpr char PC_VERSION[] = "v.0.6.1";
 
 /* ------------------------------------------------------------------ */
 /* Theme detection: uses the same logic as Wireshark's ColorUtils::   */
@@ -414,7 +424,7 @@ void MainWindow::savePreferences()
     settings.setValue("pos", pos());
     settings.setValue("size", size());
     if (m_splitter) {
-        settings.setValue("splitterSizes", QVariant::fromValue(m_splitter->sizes()));
+        settings.setValue("splitterSizesListLeft", QVariant::fromValue(m_splitter->sizes()));
     }
     settings.endGroup();
 
@@ -501,7 +511,8 @@ void MainWindow::loadPreferences()
             move(savedPos);
         }
     }
-    QList<QVariant> splitterVar = settings.value("splitterSizes").toList();
+    /* New key: the pair list moved to the left in v0.6.0, so old [view, list] sizes no longer apply */
+    QList<QVariant> splitterVar = settings.value("splitterSizesListLeft").toList();
     if (!splitterVar.isEmpty() && m_splitter) {
         QList<int> sizes;
         for (const QVariant &v : splitterVar)
@@ -692,12 +703,12 @@ void MainWindow::setupUI()
     
     /* Create splitter for main content */
     m_splitter = new QSplitter(Qt::Horizontal, this);
+    m_splitter->addWidget(m_pairListContainer);   /* left, as in the native app */
     m_splitter->addWidget(m_viewStack);
-    m_splitter->addWidget(m_pairListContainer);
-    
-    /* Set stretch factors - circle area stretches more, pair list less */
-    m_splitter->setStretchFactor(0, 1);  /* Circle container - takes extra space */
-    m_splitter->setStretchFactor(1, 0);  /* Pair list container - stays near its size */
+
+    /* Set stretch factors - view area stretches more, pair list less */
+    m_splitter->setStretchFactor(0, 0);  /* Pair list container - stays near its size */
+    m_splitter->setStretchFactor(1, 1);  /* View stack - takes extra space */
     
     /* Make splitter handle visible and easy to grab on all platforms */
 #ifdef Q_OS_WIN
@@ -719,12 +730,13 @@ void MainWindow::setupUI()
     m_splitter->setChildrenCollapsible(false);
     
     /* Set initial sizes: 68/32 split - circle gets majority of space */
-    m_splitter->setSizes(QList<int>() << 680 << 320);
+    m_splitter->setSizes(QList<int>() << 320 << 680);
 
     /* Refresh MAC address display when the pair list panel is resized */
     connect(m_splitter, &QSplitter::splitterMoved, this, &MainWindow::refreshPairListText);
 
     m_mainLayout->addWidget(m_splitter);
+    m_viewStack->installEventFilter(this);   /* keep the docked connection panel at the view's right edge */
     
     /* Set initial view */
     m_circleBtn->setChecked(true);
@@ -1527,6 +1539,13 @@ void MainWindow::createTableView()
     /* Connect item changed signal to update circle widget selections */
     connect(m_pairListWidget, &QListWidget::itemChanged, this, &MainWindow::onPairListItemChanged);
 
+    /* Native-app behaviour: hover glows the pair's line in the circle; Cmd/Ctrl- and
+     * Shift-click select several rows (they glow steadily and feed the display filter). */
+    m_pairListWidget->setSelectionMode(QAbstractItemView::ExtendedSelection);
+    m_pairListWidget->setMouseTracking(true);
+    connect(m_pairListWidget, &QListWidget::itemEntered, this, &MainWindow::onPairListItemEntered);
+    connect(m_pairListWidget, &QListWidget::itemSelectionChanged, this, &MainWindow::onPairListSelectionChanged);
+
     /* Right-click context menu for selection operations */
     m_pairListWidget->setContextMenuPolicy(Qt::CustomContextMenu);
     connect(m_pairListWidget, &QListWidget::customContextMenuRequested,
@@ -2024,7 +2043,7 @@ void MainWindow::updateViews()
 
         int totalWidth = m_splitter->width();
         if (totalWidth > 0) {
-            m_splitter->setSizes(QList<int>() << (totalWidth - idealWidth) << idealWidth);
+            m_splitter->setSizes(QList<int>() << idealWidth << (totalWidth - idealWidth));
         }
     }
 
@@ -2287,6 +2306,9 @@ void MainWindow::updateAnalysis(analysis_result_t *result)
 
     /* Tier 3: invalidate analysis cache — pairs and capture data are about to change */
     s_analysisCache.clear();
+
+    /* The docked connection panel points into the result being freed */
+    closeConnectionPanel();
 
     if (m_analysisResult) {
         packet_analyzer_free_result(m_analysisResult);
@@ -2565,6 +2587,25 @@ void MainWindow::relayoutControls()
     /* Both rows are visible - they will wrap content naturally via QHBoxLayout */
 }
 
+void MainWindow::closeConnectionPanel()
+{
+    if (m_connectionPopup) {
+        m_connectionPopup->closePanel();
+        m_connectionPopup = nullptr;
+    }
+}
+
+void MainWindow::dockConnectionPanel()
+{
+    if (!m_connectionPopup || !m_viewStack) return;
+    const QPoint tl = m_viewStack->mapTo(this, QPoint(0, 0));
+    const int margin = 10;
+    int w = qBound(320, m_connectionPopup->width(), qMax(320, m_viewStack->width() - 2 * margin));
+    int h = qMin(m_connectionPopup->height(), qMax(200, m_viewStack->height() - 2 * margin));
+    m_connectionPopup->setGeometry(tl.x() + m_viewStack->width() - w - margin, tl.y() + margin, w, h);
+    m_connectionPopup->raise();
+}
+
 void MainWindow::onLineClicked(comm_pair_t *pair, const QPoint &globalPos)
 {
     if (!pair || !pair->src_addr || !pair->dst_addr)
@@ -2573,11 +2614,7 @@ void MainWindow::onLineClicked(comm_pair_t *pair, const QPoint &globalPos)
     /* Close existing popup if any.
      * m_connectionPopup is a QPointer: it auto-nulls when the widget is
      * destroyed (via deleteLater from the auto-close timer).               */
-    if (m_connectionPopup) {
-        m_connectionPopup->hide();
-        m_connectionPopup->deleteLater();
-        m_connectionPopup = nullptr;
-    }
+    closeConnectionPanel();
 
     /* Find the reverse pair (B→A) so the popup can show merged port data */
     comm_pair_t *reversePair = nullptr;
@@ -2597,17 +2634,30 @@ void MainWindow::onLineClicked(comm_pair_t *pair, const QPoint &globalPos)
     m_connectionPopup = new ConnectionPopup(pair, reversePair, m_useMAC, this);
     m_connectionPopup->setPerformanceFlags(m_enableL2Analysis, m_enableTransportStats, m_enableDeepInspection);
 
-    QPoint popupPos = globalPos + QPoint(10, 10);
-    QScreen *screen = QApplication::screenAt(globalPos);
-    if (screen) {
-        QRect screenGeom = screen->availableGeometry();
-        QSize popupSize = m_connectionPopup->sizeHint();
-        if (popupPos.x() + popupSize.width() > screenGeom.right())
-            popupPos.setX(globalPos.x() - popupSize.width() - 10);
-        if (popupPos.y() + popupSize.height() > screenGeom.bottom())
-            popupPos.setY(globalPos.y() - popupSize.height() - 10);
+    /* Conversations (both directions) offered as side B in Compare */
+    {
+        QList<ConnectionPopup::CompareChoice> choices;
+        QSet<comm_pair_t*> seen;
+        for (GList *iter = m_circle_pairs; iter; iter = iter->next) {
+            comm_pair_t *p = (comm_pair_t *)iter->data;
+            if (!p || !p->src_addr || !p->dst_addr || seen.contains(p) || !p->has_tcp) continue;
+            comm_pair_t *rev = nullptr;
+            for (GList *j = m_circle_pairs; j; j = j->next) {
+                comm_pair_t *q = (comm_pair_t *)j->data;
+                if (q && q != p && q->src_addr && q->dst_addr &&
+                    g_strcmp0(q->src_addr, p->dst_addr) == 0 && g_strcmp0(q->dst_addr, p->src_addr) == 0) { rev = q; break; }
+            }
+            seen.insert(p); if (rev) seen.insert(rev);
+            choices.append(ConnectionPopup::CompareChoice{p, rev});
+        }
+        m_connectionPopup->setCompareChoices(choices);
     }
-    m_connectionPopup->move(popupPos);
+
+    /* Native-app style: the panel docks at the right edge of the view area and stays open
+     * until closed (button / Esc / next connection).  globalPos is no longer used. */
+    Q_UNUSED(globalPos);
+    m_connectionPopup->setDocked(true);
+    dockConnectionPanel();
 
     /* In graph view: show the score button immediately as "Calculating…" so the user
      * knows it's coming; the deferred lambda below will enable it with final data. */
@@ -2617,6 +2667,7 @@ void MainWindow::onLineClicked(comm_pair_t *pair, const QPoint &globalPos)
         m_connectionPopup->showScoreBtnCalculating();
 
     m_connectionPopup->show();
+    m_connectionPopup->raise();
 
     /* Defer score computation to after first paint — keeps popup snappy on large traces */
     if (wantScores) {
@@ -2920,8 +2971,18 @@ void MainWindow::onTableContextMenu(const QPoint &pos)
  * ─────────────────────────────────────────────────────────────────────────── */
 bool MainWindow::eventFilter(QObject *obj, QEvent *event)
 {
+    if (obj == m_viewStack && m_connectionPopup && m_connectionPopup->isDocked() &&
+        (event->type() == QEvent::Resize || event->type() == QEvent::Move)) {
+        dockConnectionPanel();
+    }
+    if (obj == m_pairListWidget->viewport() && event->type() == QEvent::Leave) {
+        if (m_circleWidget) m_circleWidget->setHoveredPairs(QSet<comm_pair_t*>());
+        return QMainWindow::eventFilter(obj, event);
+    }
+    /* Double-click (not a plain click) cycles the direction arrow, so a plain click
+     * can select rows. */
     if (obj == m_pairListWidget->viewport() &&
-        event->type() == QEvent::MouseButtonPress) {
+        event->type() == QEvent::MouseButtonDblClick) {
 
         QMouseEvent *me = static_cast<QMouseEvent*>(event);
 
@@ -3054,6 +3115,33 @@ void MainWindow::onInvertPairSelection()
     connect(m_pairListWidget, &QListWidget::itemChanged, this, &MainWindow::onPairListItemChanged);
     syncTableCheckboxesFromPairList();
     updateVisiblePairsFromWidgets();
+}
+
+QSet<comm_pair_t*> MainWindow::pairsOfItem(const QListWidgetItem *item)
+{
+    QSet<comm_pair_t*> set;
+    if (!item) return set;
+    if (auto *p = (comm_pair_t*)item->data(Qt::UserRole).value<void*>()) set.insert(p);
+    if (auto *q = (comm_pair_t*)item->data(Qt::UserRole + 1).value<void*>()) set.insert(q);
+    return set;
+}
+
+QList<QListWidgetItem*> MainWindow::selectedPairListItems() const
+{
+    return m_pairListWidget ? m_pairListWidget->selectedItems() : QList<QListWidgetItem*>();
+}
+
+void MainWindow::onPairListItemEntered(QListWidgetItem *item)
+{
+    if (m_circleWidget) m_circleWidget->setHoveredPairs(pairsOfItem(item));
+}
+
+void MainWindow::onPairListSelectionChanged()
+{
+    QSet<comm_pair_t*> pinned;
+    for (QListWidgetItem *it : selectedPairListItems())
+        pinned.unite(pairsOfItem(it));
+    if (m_circleWidget) m_circleWidget->setPinnedPairs(pinned);
 }
 
 void MainWindow::onLineHovered(comm_pair_t *pair)
@@ -7609,6 +7697,21 @@ QString MainWindow::createFilterString()
         return filters.join(" || ");
     }
 
+    /* Rows selected in the pair list (Cmd/Ctrl/Shift-click): bidirectional filter per row */
+    {
+        const QList<QListWidgetItem*> sel = selectedPairListItems();
+        if (!sel.isEmpty()) {
+            QStringList filters;
+            for (QListWidgetItem *it : sel) {
+                comm_pair_t *p = (comm_pair_t*)it->data(Qt::UserRole).value<void*>();
+                if (!p) continue;
+                filters << makeBidir(stripResolvedAddr(QString::fromUtf8(p->src_addr)),
+                                     stripResolvedAddr(QString::fromUtf8(p->dst_addr)));
+            }
+            if (!filters.isEmpty()) return filters.join(" || ");
+        }
+    }
+
     /* Normal path: use checked list items, honouring the arrow direction state.
      *   dir 0 (⇒) — forward only  → directional ip.src/ip.dst filter
      *   dir 1 (⇔) — both dirs     → single bidirectional ip.addr filter
@@ -7650,6 +7753,14 @@ QList<comm_pair_t*> MainWindow::getActivePairsForFilter() const
     QList<comm_pair_t*> active_pairs;
     if (!m_pairListWidget)
         return active_pairs;
+
+    {
+        const QList<QListWidgetItem*> sel = selectedPairListItems();
+        for (QListWidgetItem *it : sel)
+            if (auto *p = (comm_pair_t*)it->data(Qt::UserRole).value<void*>())
+                active_pairs.append(p);
+        if (!active_pairs.isEmpty()) return active_pairs;
+    }
 
     for (int i = 0; i < m_pairListWidget->count(); i++) {
         QListWidgetItem *list_item = m_pairListWidget->item(i);
@@ -9135,7 +9246,7 @@ bool ConnectionPopup::isLayer2Protocol(const gchar *proto)
 static QString extractRawMAC(const QString &addr);
 
 ConnectionPopup::ConnectionPopup(comm_pair_t *pair, comm_pair_t *reversePair, gboolean useMAC, QWidget *parent)
-    : QWidget(parent, Qt::Popup | Qt::FramelessWindowHint)
+    : QWidget(parent)
     , m_pair(pair)
     , m_reversePair(reversePair)
     , m_useMAC(useMAC)
@@ -9159,23 +9270,24 @@ ConnectionPopup::ConnectionPopup(comm_pair_t *pair, comm_pair_t *reversePair, gb
      * call stack → use-after-free / SIGABRT.  Instead we use hide()+deleteLater()
      * for safe deferred destruction.                                             */
     setMouseTracking(true);
+    setAttribute(Qt::WA_StyledBackground, true);
 
-    /* Styling — theme-aware */
+    /* Styling — theme-aware (native-app look: dark card, soft border, 8px corners) */
     bool dark = isDarkTheme();
     if (dark) {
         setStyleSheet(
             "ConnectionPopup {"
-            "  background: #2b2b2b;"
-            "  border: 1px solid #555;"
-            "  border-radius: 6px;"
+            "  background: #1d1f23;"
+            "  border: 1px solid #3a3d44;"
+            "  border-radius: 8px;"
             "}"
         );
     } else {
         setStyleSheet(
             "ConnectionPopup {"
-            "  background: #f8f8f8;"
-            "  border: 1px solid #b0b0b0;"
-            "  border-radius: 6px;"
+            "  background: #fbfbfc;"
+            "  border: 1px solid #c4c7cd;"
+            "  border-radius: 8px;"
             "}"
         );
     }
@@ -9227,13 +9339,81 @@ ConnectionPopup::ConnectionPopup(comm_pair_t *pair, comm_pair_t *reversePair, gb
             "QPushButton:hover { background:#c8e6c9; }");
     }
 
-    QWidget *headerRow = new QWidget(this);
-    QHBoxLayout *headerRowLayout = new QHBoxLayout(headerRow);
-    headerRowLayout->setContentsMargins(0, 0, 0, 0);
-    headerRowLayout->setSpacing(6);
-    headerRowLayout->addWidget(m_headerLabel, 1);
-    headerRowLayout->addWidget(m_scoreBtn, 0);
-    layout->addWidget(headerRow);
+    /* ── Native-app style header: CONNECTION caption + Score + close, centred pair, summary ── */
+    const QString dimCol  = dark ? "#8b9099" : "#6b7280";
+    const QString textCol = dark ? "#e6e8eb" : "#1f2328";
+    QWidget *captionRow = new QWidget(this);
+    QHBoxLayout *captionLayout = new QHBoxLayout(captionRow);
+    captionLayout->setContentsMargins(0, 0, 0, 0);
+    captionLayout->setSpacing(6);
+    QLabel *caption = new QLabel("CONNECTION", this);
+    caption->setStyleSheet(QString("QLabel { color:%1; font-size:10px; font-weight:600; letter-spacing:1px; }").arg(dimCol));
+    captionLayout->addWidget(caption, 1);
+    captionLayout->addWidget(m_scoreBtn, 0);
+    QPushButton *closeBtn = new QPushButton(QString::fromUtf8("\u2715"), this);
+    closeBtn->setFixedSize(22, 22);
+    closeBtn->setFlat(true);
+    closeBtn->setCursor(Qt::PointingHandCursor);
+    closeBtn->setToolTip("Close (Esc)");
+    closeBtn->setStyleSheet(QString("QPushButton { color:%1; border:none; border-radius:11px; font-size:12px; }"
+                                    "QPushButton:hover { background:%2; color:%3; }")
+                            .arg(dimCol, dark ? "#3a3d44" : "#e5e7eb", textCol));
+    connect(closeBtn, &QPushButton::clicked, this, [this]() { closePanel(); });
+    captionLayout->addWidget(closeBtn, 0);
+    layout->addWidget(captionRow);
+
+    m_headerLabel->setAlignment(Qt::AlignCenter);
+    m_headerLabel->setStyleSheet(QString("QLabel { color:%1; font-size:13px; padding:4px 0; }").arg(textCol));
+    layout->addWidget(m_headerLabel);
+
+    {
+        auto fmtBytes = [](guint64 b) -> QString {
+            if (b >= 1024ull * 1024 * 1024) return QString::number(b / (1024.0 * 1024 * 1024), 'f', 1) + " GB";
+            if (b >= 1024ull * 1024)        return QString::number(b / (1024.0 * 1024), 'f', 1) + " MB";
+            if (b >= 1024ull)               return QString::number(b / 1024.0, 'f', 0) + " KB";
+            return QString::number(b) + " B";
+        };
+        const guint64 fwdP = pair->packet_count, fwdB = pair->byte_count;
+        const guint64 revP = reversePair ? reversePair->packet_count : 0;
+        const guint64 revB = reversePair ? reversePair->byte_count : 0;
+        QLabel *summary = new QLabel(QString("<b>%1 packets</b> &middot; %2")
+                                         .arg(QLocale().toString((qulonglong)(fwdP + revP)), fmtBytes(fwdB + revB)), this);
+        summary->setAlignment(Qt::AlignCenter);
+        summary->setStyleSheet(QString("QLabel { color:%1; font-size:12px; }").arg(textCol));
+        layout->addWidget(summary);
+        if (reversePair) {
+            QLabel *dirs = new QLabel(QString("&rarr; %1 pkts &middot; %2 &nbsp;&nbsp;&nbsp; &larr; %3 pkts &middot; %4")
+                                          .arg(QLocale().toString((qulonglong)fwdP), fmtBytes(fwdB),
+                                               QLocale().toString((qulonglong)revP), fmtBytes(revB)), this);
+            dirs->setTextFormat(Qt::RichText);
+            dirs->setAlignment(Qt::AlignCenter);
+            dirs->setStyleSheet(QString("QLabel { color:%1; font-size:11px; }").arg(dimCol));
+            layout->addWidget(dirs);
+        }
+        QLabel *chips = new QLabel(QString("<span style='background:%1; color:%2; padding:2px 8px; border-radius:4px;'>&nbsp;%3&nbsp;</span>"
+                                           "&nbsp; <span style='color:%4;'>%5</span>")
+                                       .arg(dark ? "#8b3a3a" : "#fde2e2", dark ? "#ffd7d7" : "#9b1c1c",
+                                            QString::fromUtf8(pair->top_protocol ? pair->top_protocol : "").toHtmlEscaped(),
+                                            dimCol, reversePair ? "Both directions" : "One direction"), this);
+        chips->setTextFormat(Qt::RichText);
+        chips->setAlignment(Qt::AlignLeft);
+        chips->setStyleSheet("QLabel { font-size:11px; padding:2px 0; }");
+        layout->addWidget(chips);
+
+        /* Quality line — filled in by setGraphScores() once the scores are available */
+        m_qualityLabel = new QLabel(this);
+        m_qualityLabel->setTextFormat(Qt::RichText);
+        m_qualityLabel->setStyleSheet(QString("QLabel { color:%1; font-size:11px; padding:2px 0; }").arg(dimCol));
+        m_qualityLabel->setVisible(false);
+        layout->addWidget(m_qualityLabel);
+    }
+
+    /* Esc closes a docked panel */
+    {
+        auto *esc = new QShortcut(QKeySequence(Qt::Key_Escape), this);
+        esc->setContext(Qt::WidgetWithChildrenShortcut);
+        connect(esc, &QShortcut::activated, this, [this]() { if (m_docked) closePanel(); });
+    }
 
     if (pair->is_wifi) {
         /* ---- Wi-Fi mode: rich HTML info card instead of port table ---- */
@@ -9433,12 +9613,70 @@ ConnectionPopup::ConnectionPopup(comm_pair_t *pair, comm_pair_t *reversePair, gb
         }
 
         connect(m_table, &QTableWidget::customContextMenuRequested, this, &ConnectionPopup::showContextMenu);
-        layout->addWidget(m_table);
+        layout->addWidget(m_table, 1);
         populateTable();
+        if (m_table->rowCount() > 0) m_table->selectRow(0);
+        {   /* fit the panel: Name stretches, the rest hug their content, no sideways scrolling */
+            QHeaderView *hh = m_table->horizontalHeader();
+            hh->setStretchLastSection(false);
+            hh->setSectionResizeMode(QHeaderView::ResizeToContents);
+            hh->setSectionResizeMode(2, QHeaderView::Stretch);
+            m_table->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        }
 
-        int rows = m_table->rowCount();
-        int tableHeight = qMin(rows * 30 + 40, 300);
-        resize(480, tableHeight + 60);
+        /* ── Action buttons (native-app style): the functions that used to be only in the
+         *    right-click menu, acting on the selected port row ── */
+        {
+            const QString btnCss = dark
+                ? "QPushButton { background:#2b2e34; color:#e6e8eb; border:1px solid #3f434b; border-radius:6px; padding:5px 10px; font-size:11px; }"
+                  "QPushButton:hover { background:#353941; } QPushButton:disabled { color:#6b7078; border-color:#2f3238; }"
+                : "QPushButton { background:#f1f3f5; color:#1f2328; border:1px solid #c8ccd2; border-radius:6px; padding:5px 10px; font-size:11px; }"
+                  "QPushButton:hover { background:#e6e9ec; } QPushButton:disabled { color:#9aa0a8; }";
+            auto curRow = [this]() { int r = m_table ? m_table->currentRow() : -1; return r >= 0 ? r : 0; };
+            QWidget *btnRow = new QWidget(this);
+            QHBoxLayout *bl = new QHBoxLayout(btnRow);
+            bl->setContentsMargins(0, 2, 0, 0);
+            bl->setSpacing(6);
+
+            QPushButton *bFilter = new QPushButton("Filter", this);
+            bFilter->setToolTip("Apply a display filter for the selected port in Wireshark");
+            QPushButton *bFollow = new QPushButton("Follow TCP", this);
+            bFollow->setToolTip("Read the conversation payload of a TCP connection (TCP ports only)");
+            QPushButton *bGraphs = new QPushButton("TCP Stats", this);
+            bGraphs->setToolTip("TCP health metrics and charts: ACK round trip, packet size, inter-arrival, bytes (TCP ports only)");
+            QPushButton *bDetails = new QPushButton("TCP Details", this);
+            bDetails->setToolTip("Window, MSS and negotiated TCP options for the selected port (TCP ports only)");
+            QPushButton *bCompare = new QPushButton("Compare", this);
+            bCompare->setToolTip("Compare this conversation with another one from the same capture (TCP ports only)");
+            for (QPushButton *b : {bFilter, bFollow, bDetails, bGraphs, bCompare}) { b->setStyleSheet(btnCss); b->setCursor(Qt::PointingHandCursor); bl->addWidget(b); }
+            bl->addStretch(1);
+            layout->addWidget(btnRow);
+
+            auto syncButtons = [this, bFollow, bGraphs, bDetails, bCompare]() {
+                int r = m_table->currentRow();
+                bool tcp = r >= 0 && r < m_rowData.size() && m_rowData[r].isTcp;
+                bFollow->setEnabled(tcp);
+                bGraphs->setEnabled(tcp);
+                bDetails->setEnabled(tcp);
+                bCompare->setEnabled(tcp);
+            };
+            connect(m_table, &QTableWidget::itemSelectionChanged, this, syncButtons);
+            syncButtons();
+
+            connect(bFilter, &QPushButton::clicked, this, [this, curRow]() { applyFilterForRow(curRow()); });
+            connect(bFollow, &QPushButton::clicked, this, [this, curRow]() { showFollowForRow(curRow()); });
+            connect(bGraphs, &QPushButton::clicked, this, [this, curRow]() { showTcpStatsForRow(curRow()); });
+            connect(bDetails, &QPushButton::clicked, this, [this, curRow]() {
+                if (!m_enableTransportStats) {
+                    QMessageBox::information(window(), "TCP Details", "Transport statistics are disabled in Settings.");
+                    return;
+                }
+                showTcpStatInfoForRow(curRow());
+            });
+            connect(bCompare, &QPushButton::clicked, this, [this, curRow]() { showCompareForRow(curRow()); });
+        }
+
+        resize(430, 520);
     }
 
     /* Auto-close timer: starts on leaveEvent, cancelled on enterEvent */
@@ -9570,6 +9808,26 @@ void ConnectionPopup::setGraphScores(qreal healthScore, qreal anomalyScore,
         m_scoreBtn->setText("Score");
         m_scoreBtn->setEnabled(true);
         m_scoreBtn->setVisible(true);
+    }
+
+    /* Native-style quality line in the panel header */
+    if (m_qualityLabel && m_hasTcpData) {
+        auto gradeCol = [](int s) -> const char * {
+            return s >= PC_TCPQ_EXCELLENT_MIN ? "#27ae60" : s >= PC_TCPQ_GOOD_MIN ? "#9acd32"
+                 : s >= PC_TCPQ_FAIR_MIN ? "#e6a117" : "#e74c3c";
+        };
+        QString txt = QString("Quality <b style='color:%1;'>%2 &middot; %3</b>")
+                          .arg(QLatin1String(gradeCol(m_quality.score))).arg(m_quality.score)
+                          .arg(QString::fromUtf8(m_quality.grade).toHtmlEscaped());
+        const guint32 warn = m_expertCounts[PC_EXPERT_SEV_WARN], err = m_expertCounts[PC_EXPERT_SEV_ERROR],
+                      note = m_expertCounts[PC_EXPERT_SEV_NOTE];
+        if (err || warn || note)
+            txt += QString(" &nbsp;&middot;&nbsp; Expert: %1%2%3")
+                       .arg(err  ? QString("<span style='color:#e74c3c;'>%1 error </span>").arg(err)   : QString())
+                       .arg(warn ? QString("<span style='color:#e6a117;'>%1 warn </span>").arg(warn)   : QString())
+                       .arg(note ? QString("<span style='color:#5dade2;'>%1 note</span>").arg(note)    : QString());
+        m_qualityLabel->setText(txt);
+        m_qualityLabel->setVisible(true);
     }
 
     /* Disconnect any previous connection before wiring up the new lambda.
@@ -9973,8 +10231,8 @@ void ConnectionPopup::enterEvent(QEnterEvent *event)
 void ConnectionPopup::leaveEvent(QEvent *event)
 {
     Q_UNUSED(event);
-    /* Don't start auto-close when mouse moves to the context menu */
-    if (m_contextMenuActive) return;
+    /* Don't start auto-close when mouse moves to the context menu; a docked panel never auto-closes */
+    if (m_contextMenuActive || m_docked) return;
     m_autoCloseTimer->start();
 }
 
@@ -11069,8 +11327,9 @@ void ConnectionPopup::showContextMenu(const QPoint &pos)
     menu.addSection("Wireshark");
     QAction *filterAction     = menu.addAction("Apply Filter in Wireshark");
     QAction *followAction     = menu.addAction("Follow TCP Stream");
-    QAction *throughputAction = menu.addAction("TCP Throughput Graph");
-    QAction *rttAction        = menu.addAction("TCP Round-Trip Time Graph");
+    QAction *throughputAction = menu.addAction("TCP Stats && Charts\u2026");
+    QAction *rttAction        = menu.addAction("");
+    rttAction->setVisible(false);   /* merged into TCP Stats && Charts */
 
     /* Disable TCP-only actions for non-TCP rows */
     const RowData &rd = m_rowData[row];
@@ -11080,8 +11339,7 @@ void ConnectionPopup::showContextMenu(const QPoint &pos)
     rttAction->setEnabled(isTCP);
     if (!isTCP) {
         followAction->setText("Follow TCP Stream (TCP only)");
-        throughputAction->setText("TCP Throughput Graph (TCP only)");
-        rttAction->setText("TCP Round-Trip Time Graph (TCP only)");
+        throughputAction->setText("TCP Stats && Charts (TCP only)");
     }
 
     /* ── PacketCircle section ── */
@@ -11164,11 +11422,9 @@ void ConnectionPopup::showContextMenu(const QPoint &pos)
     if (selected == filterAction) {
         applyFilterForRow(row);
     } else if (selected == followAction) {
-        followTCPStreamForRow(row);
-    } else if (selected == throughputAction) {
-        openTcpStreamGraph(row, "Throughput");
-    } else if (selected == rttAction) {
-        openTcpStreamGraph(row, "Round Trip Time");
+        showFollowForRow(row);
+    } else if (selected == throughputAction || selected == rttAction) {
+        showTcpStatsForRow(row);
     } else if (pm.id > 0 && selected == protoDirectAction) {
         switch (pm.id) {
             case  1: showTlsInfoForRow(row);      break;
@@ -11198,6 +11454,676 @@ void ConnectionPopup::showContextMenu(const QPoint &pos)
     } else if (selected == supportedProtosAction) {
         showProtocolInfoBrowserForRow(row);
     }
+}
+
+/* ═══════════════════════════════════════════════════════════════════════════
+ * Native Follow TCP + TCP statistics (charts) — no Wireshark menu scripting
+ * ═══════════════════════════════════════════════════════════════════════════ */
+
+/* Small line/area chart used by the TCP statistics dialog. */
+class PcChartWidget : public QWidget
+{
+public:
+    explicit PcChartWidget(QWidget *parent = nullptr) : QWidget(parent) {
+        setMinimumSize(260, 112);
+        setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+    }
+    void setData(const QString &title, const QString &sub, const QString &stat,
+                 const QVector<QPointF> &pts, const QColor &col, bool dark, const QString &unit) {
+        m_title = title; m_sub = sub; m_stat = stat; m_pts = pts; m_col = col; m_dark = dark; m_unit = unit;
+        update();
+    }
+protected:
+    void paintEvent(QPaintEvent *) override {
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing);
+        const QRectF r = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
+        p.setPen(QPen(m_dark ? QColor("#363a41") : QColor("#d4d7dc")));
+        p.setBrush(m_dark ? QColor("#23262b") : QColor("#f4f5f7"));
+        p.drawRoundedRect(r, 7, 7);
+        const QColor txt = m_dark ? QColor("#e6e8eb") : QColor("#1f2328");
+        const QColor dim = m_dark ? QColor("#8b9099") : QColor("#6b7280");
+        QFont f = font(); f.setPixelSize(11); f.setBold(true);
+        p.setFont(f); p.setPen(txt);
+        p.drawText(QRectF(10, 6, r.width() * 0.6, 16), Qt::AlignLeft | Qt::AlignVCenter, m_title);
+        p.setPen(m_col);
+        p.drawText(QRectF(r.width() * 0.45, 6, r.width() * 0.55 - 10, 16), Qt::AlignRight | Qt::AlignVCenter, m_stat);
+        f.setBold(false); f.setPixelSize(10); p.setFont(f); p.setPen(dim);
+        p.drawText(QRectF(10, 22, r.width() - 20, 14), Qt::AlignLeft | Qt::AlignVCenter, m_sub);
+
+        const QRectF plot(10, 40, r.width() - 20, r.height() - 50);
+        if (m_pts.size() < 2) {
+            p.drawText(plot, Qt::AlignCenter, m_pts.isEmpty() ? "no samples" : "1 sample");
+            return;
+        }
+        qreal minX = m_pts[0].x(), maxX = minX, minY = 0, maxY = m_pts[0].y();
+        for (const QPointF &q : m_pts) { minX = qMin(minX, q.x()); maxX = qMax(maxX, q.x()); maxY = qMax(maxY, q.y()); }
+        if (maxX <= minX) maxX = minX + 1;
+        if (maxY <= minY) maxY = minY + 1;
+        auto mapPt = [&](const QPointF &q) {
+            return QPointF(plot.left() + (q.x() - minX) / (maxX - minX) * plot.width(),
+                           plot.bottom() - (q.y() - minY) / (maxY - minY) * plot.height());
+        };
+        QPolygonF line;
+        for (const QPointF &q : m_pts) line << mapPt(q);
+        QPolygonF area = line;
+        area << QPointF(line.last().x(), plot.bottom()) << QPointF(line.first().x(), plot.bottom());
+        QColor fill = m_col; fill.setAlpha(45);
+        p.setPen(Qt::NoPen); p.setBrush(fill); p.drawPolygon(area);
+        p.setBrush(Qt::NoBrush); p.setPen(QPen(m_col, 1.4)); p.drawPolyline(line);
+        p.setPen(dim);
+        p.drawText(QRectF(plot.left() + 2, plot.top() - 2, 120, 12), Qt::AlignLeft | Qt::AlignTop,
+                   QString::number(maxY, 'f', maxY < 10 ? 1 : 0) + " " + m_unit);
+        p.drawText(QRectF(plot.left() + 2, plot.bottom() - 12, 120, 12), Qt::AlignLeft | Qt::AlignBottom,
+                   QString::number(minY, 'f', 0) + " " + m_unit);
+        p.drawText(QRectF(plot.right() - 120, plot.bottom() - 12, 118, 12), Qt::AlignRight | Qt::AlignBottom,
+                   QString("%1 s").arg(maxX - minX, 0, 'f', maxX - minX < 10 ? 2 : 0));
+    }
+private:
+    QString m_title, m_sub, m_stat, m_unit;
+    QVector<QPointF> m_pts;
+    QColor m_col = QColor("#27ae60");
+    bool m_dark = true;
+};
+
+static QString pcFlowLabel(const pc_tcp_flow_t *f)
+{
+    return QString("#%1   %2:%3 → %4:%5   (%6 segments)")
+        .arg(f->stream).arg(QString::fromUtf8(f->client_addr)).arg(f->client_port)
+        .arg(QString::fromUtf8(f->server_addr)).arg(f->server_port).arg(f->segs->len);
+}
+
+static QString pcFmtBytes(quint64 b)
+{
+    if (b >= 1024ull * 1024 * 1024) return QString::number(b / (1024.0 * 1024 * 1024), 'f', 2) + " GB";
+    if (b >= 1024ull * 1024)        return QString::number(b / (1024.0 * 1024), 'f', 2) + " MB";
+    if (b >= 1024ull)               return QString::number(b / 1024.0, 'f', 1) + " KB";
+    return QString::number(b) + " B";
+}
+
+static double pcPercentile(QVector<double> v, double q)
+{
+    if (v.isEmpty()) return 0.0;
+    std::sort(v.begin(), v.end());
+    return v[qMin<int>(v.size() - 1, int(q * (v.size() - 1) + 0.5))];
+}
+
+GPtrArray *ConnectionPopup::loadFlowsForRow(int row, bool payload)
+{
+    if (row < 0 || row >= m_rowData.size() || !m_pair) return nullptr;
+    const RowData &rd = m_rowData[row];
+    if (!rd.isTcp) return nullptr;
+    capture_file *cf = (capture_file *)plugin_if_get_capture_file(extract_capture_file, NULL);
+    if (!cf) return nullptr;
+    QApplication::setOverrideCursor(Qt::WaitCursor);
+    GPtrArray *flows = packet_analyzer_extract_tcp_flows(cf, m_pair->src_addr, m_pair->dst_addr, rd.port,
+                                                         m_pair->is_mac ? TRUE : FALSE, 300, payload ? TRUE : FALSE);
+    QApplication::restoreOverrideCursor();
+    if (!flows) {
+        QMessageBox::information(window(), "TCP", "No TCP segments for this port were found in the loaded capture.");
+        return nullptr;
+    }
+    return flows;
+}
+
+void ConnectionPopup::showFollowForRow(int row)
+{
+    if (row < 0 || row >= m_rowData.size() || !m_pair) return;
+#if !PC_WS_AT_LEAST(4, 6)
+    QMessageBox::information(window(), "Follow TCP",
+        "Reading TCP payload needs Wireshark 4.6 or newer. Use Wireshark's own Follow TCP Stream on this Wireshark version.");
+    return;
+#endif
+    GPtrArray *flows = loadFlowsForRow(row, true);
+    if (!flows) return;
+    const bool dark = isDarkTheme();
+    const quint16 port = m_rowData[row].port;
+
+    QDialog *dlg = new QDialog(parentWidget());
+    dlg->setAttribute(Qt::WA_DeleteOnClose);
+    dlg->setWindowTitle(QString("Follow TCP — %1 ↔ %2 : %3")
+                            .arg(QString::fromUtf8(m_pair->src_addr), QString::fromUtf8(m_pair->dst_addr)).arg(port));
+    dlg->resize(860, 620);
+    QObject::connect(dlg, &QObject::destroyed, [flows]() { packet_analyzer_free_tcp_flows(flows); });
+
+    QVBoxLayout *lay = new QVBoxLayout(dlg);
+    QHBoxLayout *top = new QHBoxLayout();
+    QComboBox *streamBox = new QComboBox(dlg);
+    for (guint i = 0; i < flows->len; i++)
+        streamBox->addItem(pcFlowLabel((pc_tcp_flow_t *)g_ptr_array_index(flows, i)));
+    QComboBox *dirBox = new QComboBox(dlg);
+    dirBox->addItems(QStringList() << "Entire conversation" << "Client → server" << "Server → client");
+    QComboBox *fmtBox = new QComboBox(dlg);
+    fmtBox->addItems(QStringList() << "ASCII" << "Hex dump");
+    top->addWidget(new QLabel("Stream:", dlg)); top->addWidget(streamBox, 1);
+    top->addWidget(dirBox); top->addWidget(fmtBox);
+    lay->addLayout(top);
+
+    QLabel *info = new QLabel(dlg);
+    info->setTextFormat(Qt::RichText);
+    lay->addWidget(info);
+    QTextEdit *view = new QTextEdit(dlg);
+    view->setReadOnly(true);
+    view->setLineWrapMode(QTextEdit::WidgetWidth);
+    QFont mono("Menlo"); mono.setStyleHint(QFont::Monospace); mono.setPointSize(11);
+    view->setFont(mono);
+    view->setStyleSheet(dark ? "QTextEdit { background:#1d1f23; color:#e6e8eb; border:1px solid #3a3d44; }"
+                             : "QTextEdit { background:#ffffff; color:#1f2328; border:1px solid #c4c7cd; }");
+    lay->addWidget(view, 1);
+
+    QHBoxLayout *btns = new QHBoxLayout();
+    QPushButton *bCopy = new QPushButton("Copy", dlg), *bSave = new QPushButton("Save As…", dlg),
+                *bWs = new QPushButton("Show in Wireshark", dlg), *bClose = new QPushButton("Close", dlg);
+    bWs->setToolTip("Apply tcp.stream eq N as the display filter");
+    btns->addWidget(bCopy); btns->addWidget(bSave); btns->addWidget(bWs); btns->addStretch(1); btns->addWidget(bClose);
+    lay->addLayout(btns);
+
+    const QString cCol = dark ? "#ff8a80" : "#b3261e", sCol = dark ? "#80b8ff" : "#0b57d0";
+
+    /* Plain bytes of the current selection (used by Copy / Save) */
+    auto selectedBytes = [flows, streamBox, dirBox]() -> QByteArray {
+        QByteArray out;
+        int si = streamBox->currentIndex();
+        if (si < 0) return out;
+        pc_tcp_flow_t *f = (pc_tcp_flow_t *)g_ptr_array_index(flows, si);
+        int want = dirBox->currentIndex() - 1;   /* -1 = both */
+        for (guint i = 0; i < f->segs->len; i++) {
+            const pc_flow_seg_t &sg = g_array_index(f->segs, pc_flow_seg_t, i);
+            if (!sg.payload_len || (want >= 0 && sg.dir != want)) continue;
+            out.append((const char *)f->payload->data + sg.payload_off, (int)sg.payload_len);
+        }
+        return out;
+    };
+
+    auto render = [=]() {
+        int si = streamBox->currentIndex();
+        if (si < 0) return;
+        pc_tcp_flow_t *f = (pc_tcp_flow_t *)g_ptr_array_index(flows, si);
+        const int want = dirBox->currentIndex() - 1;
+        const bool hex = fmtBox->currentIndex() == 1;
+        const int kRenderCap = 512 * 1024;
+        QString html;
+        int shown = 0; bool capped = false;
+        int lastDir = -1;
+        QString chunk; qsizetype hexOffset = 0;
+        auto flush = [&]() {
+            if (lastDir < 0 || chunk.isEmpty()) return;
+            html += QString("<pre style='margin:0 0 6px 0; color:%1; white-space:pre-wrap;'>%2</pre>")
+                        .arg(lastDir == 0 ? cCol : sCol, chunk.toHtmlEscaped());
+            chunk.clear();
+        };
+        for (guint i = 0; i < f->segs->len && !capped; i++) {
+            const pc_flow_seg_t &sg = g_array_index(f->segs, pc_flow_seg_t, i);
+            if (!sg.payload_len || (want >= 0 && sg.dir != want)) continue;
+            if (sg.dir != lastDir) { flush(); lastDir = sg.dir; hexOffset = 0; }
+            const guint8 *d = f->payload->data + sg.payload_off;
+            if (hex) {
+                for (guint32 o = 0; o < sg.payload_len; o += 16) {
+                    QString hx, as;
+                    for (guint32 k = 0; k < 16; k++) {
+                        if (o + k < sg.payload_len) {
+                            guint8 c = d[o + k];
+                            hx += QString("%1 ").arg(c, 2, 16, QChar('0'));
+                            as += (c >= 32 && c < 127) ? QChar(c) : QChar('.');
+                        } else hx += "   ";
+                    }
+                    chunk += QString("%1  %2 %3\n").arg(quint32(hexOffset), 8, 16, QChar('0')).arg(hx, as);
+                    hexOffset += qMin<guint32>(16, sg.payload_len - o);
+                }
+            } else {
+                QString t; t.reserve(sg.payload_len);
+                for (guint32 k = 0; k < sg.payload_len; k++) {
+                    guint8 c = d[k];
+                    if (c == '\n' || c == '\t') t += QChar(c);
+                    else if (c == '\r') continue;
+                    else t += (c >= 32 && c < 127) ? QChar(c) : QChar('.');
+                }
+                chunk += t;
+            }
+            shown += (int)sg.payload_len;
+            if (shown >= kRenderCap) capped = true;
+        }
+        flush();
+        if (html.isEmpty()) html = "<i>No payload bytes in this connection (handshake / ACKs only, or the payload is not visible).</i>";
+        if (capped) html += "<p><i>Display limited to the first 512 KB — use Save As… for everything stored.</i></p>";
+        else if (f->truncated) html += "<p><i>Stored payload limited to 4 MB per connection.</i></p>";
+        view->setHtml(html);
+        info->setText(QString("<span style='color:%1;'>&#9632; client %2:%3 &rarr; %4 B</span> &nbsp;&nbsp; "
+                              "<span style='color:%5;'>&#9632; server %6:%7 &rarr; %8 B</span> &nbsp;&nbsp; %9 retransmissions flagged")
+                          .arg(cCol, QString::fromUtf8(f->client_addr).toHtmlEscaped()).arg(f->client_port).arg(f->bytes[0])
+                          .arg(sCol, QString::fromUtf8(f->server_addr).toHtmlEscaped()).arg(f->server_port).arg(f->bytes[1])
+                          .arg(f->retrans));
+    };
+    QObject::connect(streamBox, &QComboBox::currentIndexChanged, dlg, [render](int) { render(); });
+    QObject::connect(dirBox,    &QComboBox::currentIndexChanged, dlg, [render](int) { render(); });
+    QObject::connect(fmtBox,    &QComboBox::currentIndexChanged, dlg, [render](int) { render(); });
+    QObject::connect(bCopy, &QPushButton::clicked, dlg, [view]() {
+        QApplication::clipboard()->setText(view->toPlainText());
+    });
+    QObject::connect(bSave, &QPushButton::clicked, dlg, [dlg, selectedBytes]() {
+        QString fn = QFileDialog::getSaveFileName(dlg, "Save payload", "tcp-stream.bin");
+        if (fn.isEmpty()) return;
+        QFile out(fn);
+        if (out.open(QIODevice::WriteOnly)) out.write(selectedBytes());
+    });
+    QObject::connect(bWs, &QPushButton::clicked, dlg, [flows, streamBox]() {
+        int si = streamBox->currentIndex();
+        if (si < 0) return;
+        pc_tcp_flow_t *f = (pc_tcp_flow_t *)g_ptr_array_index(flows, si);
+        QByteArray fb = QString("tcp.stream eq %1").arg(f->stream).toUtf8();
+        plugin_if_apply_filter(fb.constData(), true);
+    });
+    QObject::connect(bClose, &QPushButton::clicked, dlg, &QDialog::close);
+    render();
+    dlg->show();
+}
+
+void ConnectionPopup::showTcpStatsForRow(int row)
+{
+    if (row < 0 || row >= m_rowData.size() || !m_pair) return;
+    GPtrArray *flows = loadFlowsForRow(row, false);
+    if (!flows) return;
+    const bool dark = isDarkTheme();
+    const quint16 port = m_rowData[row].port;
+    /* Whole-conversation quality (both directions) as computed for the panel */
+    const pc_tcp_quality_t quality = m_quality;
+    const bool haveQuality = m_hasTcpData && quality.valid;
+
+    QDialog *dlg = new QDialog(parentWidget());
+    dlg->setAttribute(Qt::WA_DeleteOnClose);
+    dlg->setWindowTitle(QString("TCP Statistics — %1 ↔ %2 : %3")
+                            .arg(QString::fromUtf8(m_pair->src_addr), QString::fromUtf8(m_pair->dst_addr)).arg(port));
+    dlg->resize(760, 760);
+    QObject::connect(dlg, &QObject::destroyed, [flows]() { packet_analyzer_free_tcp_flows(flows); });
+
+    QVBoxLayout *lay = new QVBoxLayout(dlg);
+    QHBoxLayout *top = new QHBoxLayout();
+    QComboBox *streamBox = new QComboBox(dlg);
+    streamBox->addItem(QString("All connections on port %1  (%2)").arg(port).arg(flows->len));
+    for (guint i = 0; i < flows->len; i++)
+        streamBox->addItem(pcFlowLabel((pc_tcp_flow_t *)g_ptr_array_index(flows, i)));
+    QPushButton *bWs = new QPushButton("Show in Wireshark", dlg);
+    top->addWidget(new QLabel("Connection:", dlg)); top->addWidget(streamBox, 1); top->addWidget(bWs);
+    lay->addLayout(top);
+
+    QTextBrowser *metrics = new QTextBrowser(dlg);
+    metrics->setMaximumHeight(250);
+    metrics->setStyleSheet(dark ? "QTextEdit { background:#1d1f23; color:#e6e8eb; border:1px solid #3a3d44; font-size:12px; }"
+                                : "QTextEdit { background:#ffffff; color:#1f2328; border:1px solid #c4c7cd; font-size:12px; }");
+    lay->addWidget(metrics);
+
+    QGridLayout *grid = new QGridLayout();
+    PcChartWidget *cRtt = new PcChartWidget(dlg), *cSize = new PcChartWidget(dlg),
+                  *cGap = new PcChartWidget(dlg), *cBytes = new PcChartWidget(dlg);
+    grid->addWidget(cRtt, 0, 0);  grid->addWidget(cSize, 0, 1);
+    grid->addWidget(cGap, 1, 0);  grid->addWidget(cBytes, 1, 1);
+    lay->addLayout(grid, 1);
+
+    auto update = [=]() {
+        const int sel = streamBox->currentIndex() - 1;   /* -1 = all */
+        QVector<pc_tcp_flow_t *> use;
+        for (guint i = 0; i < flows->len; i++)
+            if (sel < 0 || (int)i == sel) use.append((pc_tcp_flow_t *)g_ptr_array_index(flows, i));
+
+        double t0 = 1e18;
+        for (auto *f : use)
+            if (f->segs->len) t0 = qMin(t0, g_array_index(f->segs, pc_flow_seg_t, 0).ts);
+        QVector<QPointF> rttPts, sizePts, gapPts, bytePts;
+        QVector<double> rtts, sizes, gaps;
+        quint64 totalBytes[2] = {0, 0}; guint32 segs = 0, dataSegs = 0, retr = 0, syn = 0, fin = 0, rst = 0;
+        double hs = -1, tmin = 1e18, tmax = 0;
+        for (auto *f : use) {
+            totalBytes[0] += f->bytes[0]; totalBytes[1] += f->bytes[1]; retr += f->retrans;
+            for (guint i = 0; i < f->rtt->len; i++) {
+                const pc_flow_pt_t &pt = g_array_index(f->rtt, pc_flow_pt_t, i);
+                rttPts << QPointF(pt.ts - t0, pt.v); rtts << pt.v;
+            }
+            double prevData = -1, synTs = -1;
+            for (guint i = 0; i < f->segs->len; i++) {
+                const pc_flow_seg_t &sg = g_array_index(f->segs, pc_flow_seg_t, i);
+                segs++; tmin = qMin(tmin, sg.ts); tmax = qMax(tmax, sg.ts);
+                if (sg.flags & 0x02) { if (sg.flags & 0x10) { if (hs < 0 && synTs > 0) hs = (sg.ts - synTs) * 1000.0; } else synTs = sg.ts; syn++; }
+                if (sg.flags & 0x01) fin++;
+                if (sg.flags & 0x04) rst++;
+                if (sg.len > 0) {
+                    dataSegs++;
+                    sizePts << QPointF(sg.ts - t0, sg.len); sizes << sg.len;
+                    if (prevData >= 0) { double g = (sg.ts - prevData) * 1000.0; gapPts << QPointF(sg.ts - t0, g); gaps << g; }
+                    prevData = sg.ts;
+                }
+            }
+        }
+        /* cumulative bytes over time across the selected connections */
+        {
+            QVector<QPair<double, quint32>> ev;
+            for (auto *f : use)
+                for (guint i = 0; i < f->segs->len; i++) {
+                    const pc_flow_seg_t &sg = g_array_index(f->segs, pc_flow_seg_t, i);
+                    if (sg.len > 0) ev << qMakePair(sg.ts, sg.len);
+                }
+            std::sort(ev.begin(), ev.end(), [](const QPair<double,quint32> &a, const QPair<double,quint32> &b) { return a.first < b.first; });
+            double cum = 0;
+            for (auto &e : ev) { cum += e.second; bytePts << QPointF(e.first - t0, cum / 1024.0); }
+        }
+
+        const double dur = (segs > 1) ? tmax - tmin : 0.0;
+        auto ms = [](double v) { return QString::number(v, 'f', v < 10 ? 2 : 1) + " ms"; };
+        QString h = "<table cellspacing='0' cellpadding='3' width='100%'>";
+        auto row2 = [&](const QString &k, const QString &v) {
+            h += QString("<tr><td style='color:%1; width:38%;'>%2</td><td>%3</td></tr>")
+                     .arg(dark ? "#8b9099" : "#6b7280", k.toHtmlEscaped(), v);
+        };
+        row2("Segments", QString("%1 (%2 with data) &middot; SYN %3 &middot; FIN %4 &middot; RST %5").arg(segs).arg(dataSegs).arg(syn).arg(fin).arg(rst));
+        row2("Payload", QString("client &rarr; server %1 &middot; server &rarr; client %2").arg(pcFmtBytes(totalBytes[0]), pcFmtBytes(totalBytes[1])));
+        row2("Duration", QString("%1 s%2").arg(dur, 0, 'f', 3)
+                              .arg(dur > 0 ? QString(" &middot; avg %1/s").arg(pcFmtBytes(quint64((totalBytes[0] + totalBytes[1]) / dur))) : QString()));
+        row2("Retransmissions", QString("%1 flagged by Wireshark (%2% of segments)").arg(retr).arg(segs ? retr * 100.0 / segs : 0.0, 0, 'f', 1));
+        row2("Handshake RTT", hs >= 0 ? ms(hs) + " (SYN &rarr; SYN/ACK)" : "n/a");
+        if (!rtts.isEmpty())
+            row2("ACK round trip", QString("median %1 &middot; p95 %2 &middot; max %3 &middot; %4 samples")
+                                       .arg(ms(pcPercentile(rtts, 0.5)), ms(pcPercentile(rtts, 0.95)), ms(pcPercentile(rtts, 1.0))).arg(rtts.size()));
+        else row2("ACK round trip", "no samples");
+        h += "</table>";
+        if (haveQuality) {
+            h += QString("<p style='margin:8px 0 2px 0;'><b>Connection quality (whole conversation): %1 &middot; %2</b></p><table cellspacing='0' cellpadding='2' width='100%'>")
+                     .arg(quality.score).arg(QString::fromUtf8(quality.grade).toHtmlEscaped());
+            for (int i = 0; i < quality.n_lines; i++) {
+                const pc_score_line_t &l = quality.lines[i];
+                h += QString("<tr><td style='width:38%;'>%1</td><td>%2</td><td align='right' style='color:%3;'>%4</td></tr>")
+                         .arg(QString::fromUtf8(l.label).toHtmlEscaped(), QString::fromUtf8(l.measured).toHtmlEscaped(),
+                              l.penalty > 0 ? "#e67e22" : (dark ? "#8b9099" : "#6b7280"),
+                              l.penalty > 0 ? QString("&minus;%1").arg(l.penalty, 0, 'f', 0) : QString("ok"));
+            }
+            h += "</table>";
+        }
+        metrics->setHtml(h);
+
+        auto statOf = [&](const QVector<double> &v, const QString &unit, bool med) {
+            if (v.isEmpty()) return QString("—");
+            return med ? QString("median %1 %2").arg(pcPercentile(v, 0.5), 0, 'f', 1).arg(unit)
+                       : QString("avg %1 %2").arg(std::accumulate(v.begin(), v.end(), 0.0) / v.size(), 0, 'f', 0).arg(unit);
+        };
+        cRtt->setData("ACK round trip", QString("Data segment → covering ACK · %1 samples").arg(rtts.size()),
+                      statOf(rtts, "ms", true), rttPts, QColor("#2bb3a3"), dark, "ms");
+        cSize->setData("Packet size", QString("TCP payload bytes per data segment · %1 segments").arg(sizes.size()),
+                       statOf(sizes, "B", false), sizePts, QColor("#7ddc6a"), dark, "B");
+        cGap->setData("Inter-arrival", QString("Gap between consecutive data segments · %1 gaps").arg(gaps.size()),
+                      statOf(gaps, "ms", true), gapPts, QColor("#c46bd6"), dark, "ms");
+        cBytes->setData("Bytes transferred", "Cumulative payload", pcFmtBytes(totalBytes[0] + totalBytes[1]),
+                        bytePts, QColor("#4a90d9"), dark, "KB");
+    };
+    QObject::connect(streamBox, &QComboBox::currentIndexChanged, dlg, [update](int) { update(); });
+    QObject::connect(bWs, &QPushButton::clicked, dlg, [flows, streamBox, port, this]() {
+        int si = streamBox->currentIndex() - 1;
+        QString f;
+        if (si >= 0) f = QString("tcp.stream eq %1").arg(((pc_tcp_flow_t *)g_ptr_array_index(flows, si))->stream);
+        else f = QString("tcp.port == %1").arg(port);
+        QByteArray fb = f.toUtf8();
+        plugin_if_apply_filter(fb.constData(), true);
+    });
+    update();
+    dlg->show();
+}
+
+/* ═══════════════════════════════════════════════════════════════════════════
+ * Compare two conversations of the loaded capture (reference A vs suspect B)
+ * ═══════════════════════════════════════════════════════════════════════════ */
+namespace {
+struct PcSideMetrics {
+    bool ok = false;
+    quint32 conns = 0, segs = 0, dataSegs = 0, retr = 0, syn = 0, fin = 0, rst = 0;
+    quint64 bytes[2] = {0, 0};
+    double dur = -1, hs = -1, rttMed = -1, rttP95 = -1, rttMax = -1, avgSeg = -1, gapMed = -1;
+    int score = -1, errs = 0, warns = 0;
+    double winMin = -1, zeroWin = -1;
+};
+
+static PcSideMetrics pcComputeSide(capture_file *cf, comm_pair_t *a, comm_pair_t *b, quint16 port)
+{
+    PcSideMetrics m;
+    if (!cf || !a) return m;
+    GPtrArray *flows = packet_analyzer_extract_tcp_flows(cf, a->src_addr, a->dst_addr, port,
+                                                         a->is_mac ? TRUE : FALSE, 500, FALSE);
+    if (flows) {
+        m.ok = true; m.conns = flows->len;
+        QVector<double> rtts, gaps; double tmin = 1e18, tmax = 0, hs = -1; quint64 dataBytes = 0;
+        for (guint k = 0; k < flows->len; k++) {
+            pc_tcp_flow_t *f = (pc_tcp_flow_t *)g_ptr_array_index(flows, k);
+            m.bytes[0] += f->bytes[0]; m.bytes[1] += f->bytes[1]; m.retr += f->retrans;
+            for (guint i = 0; i < f->rtt->len; i++) rtts << g_array_index(f->rtt, pc_flow_pt_t, i).v;
+            double synTs = -1, prev = -1;
+            for (guint i = 0; i < f->segs->len; i++) {
+                const pc_flow_seg_t &sg = g_array_index(f->segs, pc_flow_seg_t, i);
+                m.segs++; tmin = qMin(tmin, sg.ts); tmax = qMax(tmax, sg.ts);
+                if (sg.flags & 0x02) { if (sg.flags & 0x10) { if (hs < 0 && synTs > 0) hs = (sg.ts - synTs) * 1000.0; } else synTs = sg.ts; m.syn++; }
+                if (sg.flags & 0x01) m.fin++;
+                if (sg.flags & 0x04) m.rst++;
+                if (sg.len > 0) {
+                    m.dataSegs++; dataBytes += sg.len;
+                    if (prev >= 0) gaps << (sg.ts - prev) * 1000.0;
+                    prev = sg.ts;
+                }
+            }
+        }
+        if (m.segs > 1) m.dur = tmax - tmin;
+        m.hs = hs;
+        if (!rtts.isEmpty()) { m.rttMed = pcPercentile(rtts, 0.5); m.rttP95 = pcPercentile(rtts, 0.95); m.rttMax = pcPercentile(rtts, 1.0); }
+        if (!gaps.isEmpty()) m.gapMed = pcPercentile(gaps, 0.5);
+        if (m.dataSegs) m.avgSeg = double(dataBytes) / m.dataSegs;
+        packet_analyzer_free_tcp_flows(flows);
+    }
+    pc_tcp_quality_t q {};
+    packet_analyzer_tcp_quality(a, b, &q);
+    if (q.valid) m.score = q.score;
+    for (int i = 0; i < PC_EXPERT_SEV_COUNT; i++) {
+        guint32 c = a->expert_count[i] + (b ? b->expert_count[i] : 0);
+        if (i == PC_EXPERT_SEV_ERROR) m.errs += c; else if (i == PC_EXPERT_SEV_WARN) m.warns += c;
+    }
+    guint32 wmin = a->tcp_win_min; if (b && b->tcp_win_min < wmin) wmin = b->tcp_win_min;
+    if (wmin != G_MAXUINT32 && (a->tcp_win_count || (b && b->tcp_win_count))) m.winMin = wmin;
+    m.zeroWin = a->tcp_zero_win_count + (b ? b->tcp_zero_win_count : 0);
+    return m;
+}
+
+/* TCP ports seen on a conversation (both directions merged), busiest first */
+static QList<QPair<quint16, quint64>> pcTcpPorts(comm_pair_t *a, comm_pair_t *b)
+{
+    QMap<quint16, quint64> counts;
+    for (comm_pair_t *p : {a, b}) {
+        if (!p || !p->dst_ports) continue;
+        GHashTableIter it; gpointer k, v;
+        g_hash_table_iter_init(&it, p->dst_ports);
+        while (g_hash_table_iter_next(&it, &k, &v)) {
+            port_stats_t *ps = (port_stats_t *)v;
+            if (ps && ps->is_tcp) counts[(quint16)GPOINTER_TO_UINT(k)] += ps->count;
+        }
+    }
+    QList<QPair<quint16, quint64>> out;
+    for (auto it = counts.begin(); it != counts.end(); ++it) out << qMakePair(it.key(), it.value());
+    std::sort(out.begin(), out.end(), [](const QPair<quint16,quint64> &x, const QPair<quint16,quint64> &y) { return x.second > y.second; });
+    return out;
+}
+} // namespace
+
+void ConnectionPopup::showCompareForRow(int row)
+{
+    if (row < 0 || row >= m_rowData.size() || !m_pair) return;
+    if (m_compareChoices.isEmpty()) {
+        QMessageBox::information(window(), "Compare", "There is no other conversation in the current view to compare with.");
+        return;
+    }
+    capture_file *cf = (capture_file *)plugin_if_get_capture_file(extract_capture_file, NULL);
+    if (!cf) return;
+    const bool dark = isDarkTheme();
+    comm_pair_t *aPair = m_pair, *aRev = m_reversePair;
+    const quint16 aPort = m_rowData[row].port;
+    const QList<CompareChoice> choices = m_compareChoices;
+
+    auto convName = [](comm_pair_t *p) {
+        return QString("%1 ↔ %2").arg(QString::fromUtf8(p->resolved_src ? p->resolved_src : p->src_addr),
+                                          QString::fromUtf8(p->resolved_dst ? p->resolved_dst : p->dst_addr));
+    };
+
+    QDialog *dlg = new QDialog(parentWidget());
+    dlg->setAttribute(Qt::WA_DeleteOnClose);
+    dlg->setWindowTitle("Compare conversations");
+    dlg->resize(820, 700);
+    QVBoxLayout *lay = new QVBoxLayout(dlg);
+
+    QLabel *intro = new QLabel("Typical case: two clients talking to the same server — one works, one does not. "
+                               "<b>A</b> is the reference (good), <b>B</b> the suspect. Both come from this capture.", dlg);
+    intro->setWordWrap(true); intro->setTextFormat(Qt::RichText);
+    lay->addWidget(intro);
+
+    QGridLayout *pick = new QGridLayout();
+    QLabel *aLbl = new QLabel(QString("<b>A</b> &nbsp; %1 &nbsp;&middot;&nbsp; TCP port %2").arg(convName(aPair).toHtmlEscaped()).arg(aPort), dlg);
+    aLbl->setTextFormat(Qt::RichText);
+    QComboBox *bConv = new QComboBox(dlg), *bPort = new QComboBox(dlg);
+    int defaultB = 0;
+    for (int i = 0; i < choices.size(); i++) {
+        bConv->addItem(convName(choices[i].a));
+        if (defaultB == 0 && choices[i].a != aPair && choices[i].a != aRev) {
+            /* prefer a conversation that shares an endpoint with A (e.g. same server) */
+            bool share = g_strcmp0(choices[i].a->src_addr, aPair->src_addr) == 0 || g_strcmp0(choices[i].a->src_addr, aPair->dst_addr) == 0
+                      || g_strcmp0(choices[i].a->dst_addr, aPair->src_addr) == 0 || g_strcmp0(choices[i].a->dst_addr, aPair->dst_addr) == 0;
+            if (share) defaultB = i;
+        }
+    }
+    pick->addWidget(aLbl, 0, 0, 1, 3);
+    pick->addWidget(new QLabel("<b>B</b>", dlg), 1, 0);
+    pick->addWidget(bConv, 1, 1);
+    pick->addWidget(bPort, 1, 2);
+    pick->setColumnStretch(1, 1);
+    lay->addLayout(pick);
+
+    QCheckBox *diffOnly = new QCheckBox("Show differences only", dlg);
+    diffOnly->setChecked(true);
+    QLabel *summary = new QLabel(dlg);
+    summary->setTextFormat(Qt::RichText);
+    QHBoxLayout *opt = new QHBoxLayout();
+    opt->addWidget(diffOnly); opt->addStretch(1); opt->addWidget(summary);
+    lay->addLayout(opt);
+
+    QTableWidget *tbl = new QTableWidget(dlg);
+    tbl->setColumnCount(4);
+    tbl->setHorizontalHeaderLabels(QStringList() << "Metric" << "A (reference)" << "B (suspect)" << "Verdict");
+    tbl->verticalHeader()->setVisible(false);
+    tbl->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    tbl->setSelectionMode(QAbstractItemView::NoSelection);
+    tbl->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
+    tbl->horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
+    tbl->horizontalHeader()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
+    tbl->horizontalHeader()->setSectionResizeMode(3, QHeaderView::ResizeToContents);
+    tbl->setStyleSheet(dark ? "QTableWidget { background:#1d1f23; color:#e6e8eb; gridline-color:#2f3238; border:1px solid #3a3d44; }"
+                              "QHeaderView::section { background:#2b2e34; color:#c8ccd2; border:none; padding:5px; }"
+                            : "QTableWidget { background:#ffffff; color:#1f2328; gridline-color:#e3e5e8; border:1px solid #c4c7cd; }"
+                              "QHeaderView::section { background:#eceef1; color:#333; border:none; padding:5px; }");
+    lay->addWidget(tbl, 1);
+
+    QHBoxLayout *btns = new QHBoxLayout();
+    QPushButton *bSwap = new QPushButton("Swap A / B", dlg), *bClose = new QPushButton("Close", dlg);
+    btns->addWidget(bSwap); btns->addStretch(1); btns->addWidget(bClose);
+    lay->addLayout(btns);
+
+    auto fmtMs = [](double v) { return v < 0 ? QString("—") : QString::number(v, 'f', v < 10 ? 2 : 1) + " ms"; };
+    auto fmtN  = [](double v) { return v < 0 ? QString("—") : QLocale().toString((qulonglong)v); };
+    auto fmtS  = [](double v) { return v < 0 ? QString("—") : QString::number(v, 'f', 3) + " s"; };
+
+    /* Cache of side A so Swap/port changes don't redo more than needed */
+    auto refresh = [=]() {
+        const int bi = bConv->currentIndex();
+        if (bi < 0 || bPort->currentIndex() < 0) return;
+        const quint16 bP = (quint16)bPort->currentData().toUInt();
+        comm_pair_t *bp = choices[bi].a, *brev = choices[bi].b;
+        QApplication::setOverrideCursor(Qt::WaitCursor);
+        PcSideMetrics A = pcComputeSide(cf, aPair, aRev, aPort);
+        PcSideMetrics B = pcComputeSide(cf, bp, brev, bP);
+        QApplication::restoreOverrideCursor();
+
+        struct Row { QString name; QString a, b; double na, nb; int better; };   /* better: -1 lower wins, +1 higher wins, 0 neutral */
+        QList<Row> rows;
+        auto add = [&](const QString &n, double na, double nb, std::function<QString(double)> f, int better) {
+            rows.append({n, f(na), f(nb), na, nb, better});
+        };
+        add("Connections on this port", A.conns, B.conns, fmtN, 0);
+        add("Conversation quality score (0–100)", A.score, B.score, [](double v) { return v < 0 ? QString("—") : QString::number((int)v); }, +1);
+        add("Handshake RTT (SYN → SYN/ACK)", A.hs, B.hs, fmtMs, -1);
+        add("ACK round trip — median", A.rttMed, B.rttMed, fmtMs, -1);
+        add("ACK round trip — p95", A.rttP95, B.rttP95, fmtMs, -1);
+        add("ACK round trip — max", A.rttMax, B.rttMax, fmtMs, -1);
+        add("Retransmissions flagged", A.retr, B.retr, fmtN, -1);
+        add("Resets (RST)", A.rst, B.rst, fmtN, -1);
+        add("Zero-window events", A.zeroWin, B.zeroWin, fmtN, -1);
+        add("Smallest advertised window", A.winMin, B.winMin, [](double v) { return v < 0 ? QString("—") : pcFmtBytes((quint64)v); }, +1);
+        add("Expert errors", A.errs, B.errs, fmtN, -1);
+        add("Expert warnings", A.warns, B.warns, fmtN, -1);
+        add("Segments", A.segs, B.segs, fmtN, 0);
+        add("Segments with data", A.dataSegs, B.dataSegs, fmtN, 0);
+        add("SYN / FIN segments", A.syn * 100000.0 + A.fin, B.syn * 100000.0 + B.fin,
+            [](double v) { return v < 0 ? QString("—") : QString("%1 / %2").arg(quint64(v / 100000)).arg(quint64(fmodl(v, 100000))); }, 0);
+        add("Payload client → server", A.bytes[0], B.bytes[0], [](double v) { return pcFmtBytes((quint64)v); }, 0);
+        add("Payload server → client", A.bytes[1], B.bytes[1], [](double v) { return pcFmtBytes((quint64)v); }, 0);
+        add("Average data segment", A.avgSeg, B.avgSeg, [](double v) { return v < 0 ? QString("—") : QString::number(v, 'f', 0) + " B"; }, 0);
+        add("Inter-arrival — median", A.gapMed, B.gapMed, fmtMs, 0);
+        add("Duration", A.dur, B.dur, fmtS, 0);
+
+        tbl->setRowCount(0);
+        int diffs = 0, worse = 0;
+        const QColor good(46, 160, 67), warn(230, 126, 34), bad(231, 76, 60), dim = dark ? QColor("#8b9099") : QColor("#6b7280");
+        for (const Row &r : rows) {
+            const bool same = (r.na < 0 && r.nb < 0) || qFuzzyCompare(1.0 + r.na, 1.0 + r.nb);
+            if (!same) diffs++;
+            QString verdict; QColor vcol = dim;
+            if (same) verdict = "same";
+            else if (r.na < 0 || r.nb < 0) verdict = "only one side";
+            else if (r.better == 0) verdict = "differs";
+            else {
+                const double rel = qAbs(r.nb - r.na) / qMax(1e-9, qMax(qAbs(r.na), qAbs(r.nb)));
+                const bool bWorse = (r.better < 0) ? (r.nb > r.na) : (r.nb < r.na);
+                if (rel < 0.10) verdict = "about the same";
+                else if (bWorse) { verdict = rel > 0.5 ? "B worse" : "B slightly worse"; vcol = rel > 0.5 ? bad : warn; worse++; }
+                else { verdict = "B better"; vcol = good; }
+            }
+            if (diffOnly->isChecked() && same) continue;
+            int rr = tbl->rowCount(); tbl->insertRow(rr);
+            auto *i0 = new QTableWidgetItem(r.name); auto *i1 = new QTableWidgetItem(r.a);
+            auto *i2 = new QTableWidgetItem(r.b);    auto *i3 = new QTableWidgetItem(verdict);
+            i1->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter); i2->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
+            i3->setForeground(vcol);
+            if (vcol == bad || vcol == warn) i2->setForeground(vcol);
+            if (same) { i1->setForeground(dim); i2->setForeground(dim); i0->setForeground(dim); }
+            tbl->setItem(rr, 0, i0); tbl->setItem(rr, 1, i1); tbl->setItem(rr, 2, i2); tbl->setItem(rr, 3, i3);
+        }
+        summary->setText(QString("<b>%1</b> differences &nbsp;&middot;&nbsp; <span style='color:%2;'><b>%3</b> where B is worse</span>%4")
+                             .arg(diffs).arg(worse ? "#e67e22" : "#27ae60").arg(worse)
+                             .arg((A.ok && B.ok) ? QString() : QString(" &nbsp;&middot;&nbsp; <i>no TCP segments found for one side</i>")));
+    };
+
+    auto fillPorts = [=]() {
+        bPort->blockSignals(true);
+        bPort->clear();
+        const int bi = bConv->currentIndex();
+        if (bi >= 0) {
+            const auto ports = pcTcpPorts(choices[bi].a, choices[bi].b);
+            for (const auto &pr : ports)
+                bPort->addItem(QString("TCP %1 · %2 pkts").arg(pr.first).arg(pr.second), (uint)pr.first);
+            /* prefer the same port as A */
+            int idx = bPort->findData((uint)aPort);
+            if (idx >= 0) bPort->setCurrentIndex(idx);
+        }
+        bPort->blockSignals(false);
+    };
+    QObject::connect(bConv, &QComboBox::currentIndexChanged, dlg, [=](int) { fillPorts(); refresh(); });
+    QObject::connect(bPort, &QComboBox::currentIndexChanged, dlg, [=](int) { refresh(); });
+    QObject::connect(diffOnly, &QCheckBox::toggled, dlg, [=](bool) { refresh(); });
+    QObject::connect(bClose, &QPushButton::clicked, dlg, &QDialog::close);
+    QObject::connect(bSwap, &QPushButton::clicked, dlg, [dlg]() {
+        QMessageBox::information(dlg, "Swap A / B", "Open Compare from the other connection's panel to use it as the reference.");
+    });
+    bConv->blockSignals(true); bConv->setCurrentIndex(defaultB); bConv->blockSignals(false);
+    fillPorts();
+    refresh();
+    dlg->show();
 }
 
 /* ── triggerInfoForPort / triggerTransportDetails ──────────────────────────

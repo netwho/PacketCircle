@@ -8,13 +8,14 @@
 #   - Two flavors: Standard (default) or Experimental (enables Graph View)
 #   - Detecting an already-installed version
 #   - Upgrading, downgrading, and uninstalling
-#   - Auto-detecting Wireshark version (4.0.x, 4.2.x, 4.4.x, 4.6.x)
+#   - Auto-detecting Wireshark version (4.0.x, 4.2.x, 4.4.x, 4.6.x, 5.0.x)
 #
 # Plugin directory:
-#   ~/.local/lib/wireshark/plugins/<version>/epan/
+#   ~/.local/lib/wireshark/plugins/<version>/epan/   Wireshark 4.x  (dissector/epan plugin)
+#   ~/.local/lib/wireshark/plugins/5.0/ui/           Wireshark 5.0  (UI plugin; menu API moved to libuiqt_plugin)
 #
 # Binaries are in version subdirectories next to this script:
-#   v.0.5.4/packetcircle-wsNN.so   (ws40, ws42, ws44, ws46)
+#   v.0.5.4/packetcircle-wsNN.so   (ws40, ws42, ws44, ws46; ws50 from v.0.6.0 on)
 #   v.0.4.7/packetcircle-wsNN.so   (ws40, ws42, ws44, ws46)
 #
 # Usage:
@@ -41,7 +42,7 @@ printf "\n"
 printf "${BLUE}╔══════════════════════════════════════════════════╗${NC}\n"
 printf "${BLUE}║   PacketCircle Installer for Linux               ║${NC}\n"
 printf "${BLUE}║   x86_64 (64-bit Intel/AMD)                      ║${NC}\n"
-printf "${BLUE}║   Supports Wireshark 4.0.x, 4.2.x, 4.4.x, 4.6.x  ║${NC}\n"
+printf "${BLUE}║   Wireshark 4.0.x, 4.2.x, 4.4.x, 4.6.x, 5.0.x    ║${NC}\n"
 printf "${BLUE}║   Available: v.0.5.4 (latest), v.0.4.7           ║${NC}\n"
 printf "${BLUE}╚══════════════════════════════════════════════════╝${NC}\n"
 printf "\n"
@@ -64,8 +65,9 @@ printf "Checking prerequisites...\n\n"
 printf "  Plugin binaries in this installer:\n"
 
 VLATEST_OK=1
-for ws in ws40 ws42 ws44 ws46; do
+for ws in ws40 ws42 ws44 ws46 ws50; do
     f="$SCRIPT_DIR/v.${LATEST_VERSION}/packetcircle-${ws}.so"
+    if [ "$ws" = "ws50" ] && [ ! -f "$f" ]; then continue; fi   # ws50 ships from v.0.6.0 on
     if [ -f "$f" ]; then
         sz=$(ls -lh "$f" | awk '{print $5}')
         printf "    ${GREEN}[FOUND]${NC}   v.%s/packetcircle-%s.so  (%s)\n" "$LATEST_VERSION" "$ws" "$sz"
@@ -163,6 +165,7 @@ if [ -z "$WS_VERSION" ]; then
                 17) WS_VERSION="4.2.0" ;;
                 18) WS_VERSION="4.4.0" ;;
                 19) WS_VERSION="4.6.0" ;;
+                20) WS_VERSION="5.0.0" ;;
             esac
             if [ -n "$WS_VERSION" ]; then
                 printf "    ${GREEN}[FOUND]${NC}   %s (soname .%s)  →  %s\n" "$lib" "$SONAME" "$WS_VERSION"
@@ -174,7 +177,7 @@ fi
 
 if [ -z "$WS_VERSION" ]; then
     printf "\n  ${YELLOW}[WARN] Could not detect Wireshark version automatically.${NC}\n"
-    printf "  Enter Wireshark major.minor version (e.g., 4.0, 4.2, 4.6): "
+    printf "  Enter Wireshark major.minor version (e.g., 4.0, 4.6, 5.0): "
     read -r WS_VERSION_INPUT
     WS_VERSION="${WS_VERSION_INPUT}.0"
 fi
@@ -183,28 +186,36 @@ WS_MAJOR=$(printf "%s" "$WS_VERSION" | cut -d. -f1)
 WS_MINOR=$(printf "%s" "$WS_VERSION" | cut -d. -f2)
 
 # --- Select binary tag for Wireshark version ---
-case "$WS_MINOR" in
-    0) SELECTED_WS_TAG="ws40"; SELECTED_WS_LABEL="Wireshark 4.0.x (built against 4.0.17)" ;;
-    2) SELECTED_WS_TAG="ws42"; SELECTED_WS_LABEL="Wireshark 4.2.x (built against 4.2.14)" ;;
-    4) SELECTED_WS_TAG="ws44"; SELECTED_WS_LABEL="Wireshark 4.4.x (built against 4.4.14)"  ;;
-    6) SELECTED_WS_TAG="ws46"; SELECTED_WS_LABEL="Wireshark 4.6.x (built against 4.6.3)"  ;;
-    *)
-        printf "\n${RED}Unsupported Wireshark version: %s.%s${NC}\n" "$WS_MAJOR" "$WS_MINOR"
-        printf "Supported: 4.0.x, 4.2.x, 4.4.x, 4.6.x\n\n"
-        printf "Force-install a binary anyway?\n"
-        printf "  1) 4.0.x binary\n  2) 4.2.x binary\n  3) 4.4.x binary\n  4) 4.6.x binary\n  q) Quit\n"
-        printf "Choice [q]: "
-        read -r MANUAL_CHOICE
-        case "$MANUAL_CHOICE" in
-            1) SELECTED_WS_TAG="ws40"; SELECTED_WS_LABEL="Wireshark 4.0.x (FORCED)"; WS_MINOR=0 ;;
-            2) SELECTED_WS_TAG="ws42"; SELECTED_WS_LABEL="Wireshark 4.2.x (FORCED)"; WS_MINOR=2 ;;
-            3) SELECTED_WS_TAG="ws44"; SELECTED_WS_LABEL="Wireshark 4.4.x (FORCED)"; WS_MINOR=4 ;;
-            4) SELECTED_WS_TAG="ws46"; SELECTED_WS_LABEL="Wireshark 4.6.x (FORCED)"; WS_MINOR=6 ;;
-            *) printf "Installation cancelled.\n"; exit 1 ;;
-        esac
-        printf "${YELLOW}Warning: Installing binary for a non-matching version.${NC}\n"
-        ;;
-esac
+# Wireshark 4.x loads PacketCircle as an epan plugin; 5.0 as a UI plugin.
+PLUGIN_TYPE="epan"
+SELECTED_WS_TAG=""
+if [ "$WS_MAJOR" = "5" ] && [ "$WS_MINOR" = "0" ]; then
+    SELECTED_WS_TAG="ws50"; SELECTED_WS_LABEL="Wireshark 5.0.x (built against 5.0.0)"; PLUGIN_TYPE="ui"
+elif [ "$WS_MAJOR" = "4" ]; then
+    case "$WS_MINOR" in
+        0) SELECTED_WS_TAG="ws40"; SELECTED_WS_LABEL="Wireshark 4.0.x (built against 4.0.17)" ;;
+        2) SELECTED_WS_TAG="ws42"; SELECTED_WS_LABEL="Wireshark 4.2.x (built against 4.2.14)" ;;
+        4) SELECTED_WS_TAG="ws44"; SELECTED_WS_LABEL="Wireshark 4.4.x (built against 4.4.14)"  ;;
+        6) SELECTED_WS_TAG="ws46"; SELECTED_WS_LABEL="Wireshark 4.6.x (built against 4.6.3)"  ;;
+    esac
+fi
+if [ -z "$SELECTED_WS_TAG" ]; then
+    printf "\n${RED}Unsupported Wireshark version: %s.%s${NC}\n" "$WS_MAJOR" "$WS_MINOR"
+    printf "Supported: 4.0.x, 4.2.x, 4.4.x, 4.6.x, 5.0.x\n\n"
+    printf "Force-install a binary anyway?\n"
+    printf "  1) 4.0.x binary\n  2) 4.2.x binary\n  3) 4.4.x binary\n  4) 4.6.x binary\n  5) 5.0.x binary (UI plugin)\n  q) Quit\n"
+    printf "Choice [q]: "
+    read -r MANUAL_CHOICE
+    case "$MANUAL_CHOICE" in
+        1) SELECTED_WS_TAG="ws40"; SELECTED_WS_LABEL="Wireshark 4.0.x (FORCED)"; WS_MAJOR=4; WS_MINOR=0 ;;
+        2) SELECTED_WS_TAG="ws42"; SELECTED_WS_LABEL="Wireshark 4.2.x (FORCED)"; WS_MAJOR=4; WS_MINOR=2 ;;
+        3) SELECTED_WS_TAG="ws44"; SELECTED_WS_LABEL="Wireshark 4.4.x (FORCED)"; WS_MAJOR=4; WS_MINOR=4 ;;
+        4) SELECTED_WS_TAG="ws46"; SELECTED_WS_LABEL="Wireshark 4.6.x (FORCED)"; WS_MAJOR=4; WS_MINOR=6 ;;
+        5) SELECTED_WS_TAG="ws50"; SELECTED_WS_LABEL="Wireshark 5.0.x (FORCED)"; WS_MAJOR=5; WS_MINOR=0; PLUGIN_TYPE="ui" ;;
+        *) printf "Installation cancelled.\n"; exit 1 ;;
+    esac
+    printf "${YELLOW}Warning: Installing binary for a non-matching version.${NC}\n"
+fi
 
 # --- Determine plugin directory ---
 printf "\n  Searching for plugin directory:\n"
@@ -216,8 +227,9 @@ for dir in /usr/lib/x86_64-linux-gnu/wireshark/plugins/* \
     if [ -d "$dir" ]; then
         DIRNAME=$(basename "$dir")
         if printf "%s" "$DIRNAME" | grep -qE '^[0-9]+[-\.][0-9]+$'; then
+            DIR_MAJOR=$(printf "%s" "$DIRNAME" | sed 's/[^0-9]/ /g' | awk '{print $1}')
             DIR_MINOR=$(printf "%s" "$DIRNAME" | sed 's/[^0-9]/ /g' | awk '{print $2}')
-            if [ "$DIR_MINOR" = "$WS_MINOR" ]; then
+            if [ "$DIR_MAJOR" = "$WS_MAJOR" ] && [ "$DIR_MINOR" = "$WS_MINOR" ]; then
                 printf "    ${GREEN}[MATCH]${NC}   %s\n" "$dir"
                 PLUGIN_PATH_ID="$DIRNAME"
                 break
@@ -232,7 +244,7 @@ if [ -z "$PLUGIN_PATH_ID" ]; then
     printf "    ${YELLOW}No existing plugin dir found; will create: %s${NC}\n" "$PLUGIN_PATH_ID"
 fi
 
-INSTALL_DIR="$HOME/.local/lib/wireshark/plugins/$PLUGIN_PATH_ID/epan"
+INSTALL_DIR="$HOME/.local/lib/wireshark/plugins/$PLUGIN_PATH_ID/$PLUGIN_TYPE"
 
 # --- Detect currently installed version ---
 printf "\n  Checking for existing PacketCircle installation:\n"
@@ -240,11 +252,11 @@ INSTALLED_VERSION=""
 INSTALLED_PATH=""
 
 for CHECK_DIR in \
-    "$HOME/.local/lib/wireshark/plugins/$PLUGIN_PATH_ID/epan" \
-    "/usr/lib/x86_64-linux-gnu/wireshark/plugins/$PLUGIN_PATH_ID/epan" \
+    "$HOME/.local/lib/wireshark/plugins/$PLUGIN_PATH_ID/$PLUGIN_TYPE" \
+    "/usr/lib/x86_64-linux-gnu/wireshark/plugins/$PLUGIN_PATH_ID/$PLUGIN_TYPE" \
     "/usr/lib/x86_64-linux-gnu/wireshark/plugins/$PLUGIN_PATH_ID" \
-    "/usr/lib64/wireshark/plugins/$PLUGIN_PATH_ID/epan" \
-    "/usr/lib/wireshark/plugins/$PLUGIN_PATH_ID/epan"; do
+    "/usr/lib64/wireshark/plugins/$PLUGIN_PATH_ID/$PLUGIN_TYPE" \
+    "/usr/lib/wireshark/plugins/$PLUGIN_PATH_ID/$PLUGIN_TYPE"; do
     if [ -f "$CHECK_DIR/$PLUGIN_NAME" ]; then
         # Match the standalone version string (e.g. "v.0.5.4"). Older binaries
         # (<= v0.4.x) embed it as "PacketCircle v.0.4.7"; newer ones store the
@@ -449,6 +461,18 @@ if [ "$QT6_OK" = "0" ]; then
         printf "    Fedora/RHEL: sudo dnf install qt6-qtbase\n"
         printf "    Arch:        sudo pacman -S qt6-base\n"
         printf "    openSUSE:    sudo zypper install libQt6Widgets6\n"
+    fi
+fi
+
+# --- Wireshark 5.0: a copy left in epan/ would be loaded as a dissector plugin and fail ---
+if [ "$PLUGIN_TYPE" = "ui" ]; then
+    STALE="$HOME/.local/lib/wireshark/plugins/$PLUGIN_PATH_ID/epan/$PLUGIN_NAME"
+    if [ -f "$STALE" ]; then
+        printf "\n${YELLOW}Found an old copy at %s${NC}\n" "$STALE"
+        printf "Wireshark 5.0 would try to load it as a dissector plugin and report an error. Remove it? [Y/n]: "
+        read -r RM_STALE
+        RM_STALE=${RM_STALE:-Y}
+        if [ "$RM_STALE" = "y" ] || [ "$RM_STALE" = "Y" ]; then rm -f "$STALE"; printf "${GREEN}✓${NC} Removed.\n"; fi
     fi
 fi
 
