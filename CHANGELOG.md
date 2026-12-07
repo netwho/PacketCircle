@@ -13,6 +13,21 @@ All notable changes to PacketCircle will be documented in this file.
 - Rebuilt for all platforms with the version set to 0.6.2; no functional changes from v0.6.1.
 - INSTALLATION.md lists macOS 14.4 (Sonoma) as the minimum.
 
+### Linux installer (in the v0.6.2 Linux zip, updated after release)
+- Finds every Wireshark installation, not just the first one on PATH: system packages, `/usr/local`,
+  builds in `~/.local/opt/*` and `/opt/*`, and launchers in `~/.local/bin` (e.g. `wireshark5`). With
+  more than one version (e.g. the system 4.6 and a self-built 5.0) it asks which one to install for.
+- Checks each installation's own plugin folder too (`tshark -G folders`), so old copies there are
+  listed and can be removed.
+- With several Wireshark versions, **u** uninstalls PacketCircle from the selected one only and
+  **r** removes it from all of them; the saved preferences are only offered for removal with **r**.
+- New option `--wireshark <binary | launcher | install folder>` to use one specific Wireshark.
+- **Fixed:** always installs to `<major>.<minor>/` (e.g. `4.6/`). The old installer could reuse an
+  existing `4-6/` folder, which only the macOS app reads, so Wireshark on Linux never loaded it.
+  Copies in such folders, and binary plugins placed directly in `plugins/`, are now marked "not loaded".
+- The ASK version check applies whenever any Wireshark 5 is installed, since all versions share
+  the Lua plugin folder.
+
 ## [0.6.1] - 2026-12-05 — Native-style Circle view
 
 ### Native-style Circle view (backport from the native app)
