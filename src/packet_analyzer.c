@@ -132,6 +132,7 @@ static void free_comm_pair(gpointer data)
 {
     comm_pair_t *pair = (comm_pair_t *)data;
     if (pair) {
+        if (pair->frame_nums) g_array_free(pair->frame_nums, TRUE);
         g_free(pair->src_addr);
         g_free(pair->dst_addr);
         g_free(pair->resolved_src);
@@ -1204,6 +1205,11 @@ static tap_packet_status circle_vis_tap_packet_cb(void *tapdata, packet_info *pi
 
     /* Update statistics */
     pair->packet_count++;
+    if (pinfo->num) {
+        if (!pair->frame_nums) pair->frame_nums = g_array_new(FALSE, FALSE, sizeof(guint32));
+        guint32 fnum = pinfo->num;
+        g_array_append_val(pair->frame_nums, fnum);
+    }
 
     /* Safely get packet length and timestamps */
     if (pinfo->fd) {
@@ -1733,6 +1739,11 @@ static tap_packet_status wifi_tap_packet_cb(void *tapdata, packet_info *pinfo,
 
     /* Packet / byte counts + timestamps */
     pair->packet_count++;
+    if (pinfo->num) {
+        if (!pair->frame_nums) pair->frame_nums = g_array_new(FALSE, FALSE, sizeof(guint32));
+        guint32 fnum = pinfo->num;
+        g_array_append_val(pair->frame_nums, fnum);
+    }
     if (pinfo->fd) {
         guint32 pkt_len = pinfo->fd->pkt_len;
         if (pkt_len > 0)
@@ -1824,6 +1835,51 @@ static void circle_vis_tap_finish_cb(void *tapdata)
 }
 
 /* Register tap listener and process packets */
+/* ── Per-conversation frame registry ─────────────────────────────────────────
+ * The detail extracts (HTTP, FTP, DNS, TLS, L2, …) used to re-dissect every frame
+ * of the capture to find one conversation. The main pass records each pair's
+ * frame numbers; this registry maps "addr|addr" of the current result to its
+ * pairs so an extract re-dissects only that conversation's frames.
+ * GUI thread only; cleared when the result it indexes is freed. */
+static GHashTable        *s_frame_registry = NULL;   /* "src\x1fdst" -> comm_pair_t* (not owned) */
+static analysis_result_t *s_frame_registry_owner = NULL;
+
+static void pc_frame_registry_clear(void)
+{
+    if (s_frame_registry) g_hash_table_destroy(s_frame_registry);
+    s_frame_registry = NULL;
+    s_frame_registry_owner = NULL;
+}
+
+static void pc_frame_registry_build(analysis_result_t *result)
+{
+    pc_frame_registry_clear();
+    if (!result) return;
+    s_frame_registry = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+    s_frame_registry_owner = result;
+    for (GList *it = result->pairs; it; it = it->next) {
+        comm_pair_t *p = (comm_pair_t *)it->data;
+        if (!p || !p->src_addr || !p->dst_addr || !p->frame_nums) continue;
+        g_hash_table_replace(s_frame_registry, g_strconcat(p->src_addr, "\x1f", p->dst_addr, NULL), p);
+    }
+}
+
+static GArray *pc_merge_frame_lists(const GArray *a, const GArray *b);
+
+/* Frames of the conversation addr_a <-> addr_b (both directions, ascending), or NULL
+ * when unknown: the caller then scans the whole capture as before. */
+static GArray *pc_registry_frames(const gchar *addr_a, const gchar *addr_b)
+{
+    if (!s_frame_registry || !addr_a || !addr_b) return NULL;
+    gchar *k1 = g_strconcat(addr_a, "\x1f", addr_b, NULL);
+    gchar *k2 = g_strconcat(addr_b, "\x1f", addr_a, NULL);
+    comm_pair_t *p1 = (comm_pair_t *)g_hash_table_lookup(s_frame_registry, k1);
+    comm_pair_t *p2 = (comm_pair_t *)g_hash_table_lookup(s_frame_registry, k2);
+    g_free(k1); g_free(k2);
+    if (!p1 && !p2) return NULL;
+    return pc_merge_frame_lists(p1 ? p1->frame_nums : NULL, p2 ? p2->frame_nums : NULL);
+}
+
 analysis_result_t* packet_analyzer_analyze(capture_file *cf, gboolean use_mac)
 {
     static tap_data_t *s_tap_data = NULL;
@@ -2138,6 +2194,7 @@ cleanup_analysis:
     /* Note: pairs have been removed from pairs_table and transferred to result->pairs */
     /* The tap listener will remain registered until next analyze call */
 
+    pc_frame_registry_build(result);
     return result;
 }
 
@@ -2145,6 +2202,7 @@ void packet_analyzer_free_result(analysis_result_t *result)
 {
     if (!result)
         return;
+    if (result == s_frame_registry_owner) pc_frame_registry_clear();
 
     /* Free pairs list if it exists */
     if (result->pairs) {
@@ -2526,7 +2584,10 @@ tls_info_t* packet_analyzer_extract_tls_info(capture_file *cf,
     }
 
     guint32 matched = 0;
-    for (guint32 framenum = 1; framenum <= cf->count; framenum++) {
+    GArray *pc_frames = pc_registry_frames(addr_a, addr_b);
+    const guint32 pc_n = pc_frames ? pc_frames->len : cf->count;
+    for (guint32 pc_i = 0; pc_i < pc_n; pc_i++) {
+        const guint32 framenum = pc_frames ? g_array_index(pc_frames, guint32, pc_i) : pc_i + 1;
         frame_data *fdata = frame_data_sequence_find(cf->provider.frames, framenum);
         if (!fdata || fdata->file_off < 0)
             continue;
@@ -2597,6 +2658,7 @@ tls_info_t* packet_analyzer_extract_tls_info(capture_file *cf,
     }
 
     epan_dissect_free(edt);
+    if (pc_frames) g_array_free(pc_frames, TRUE);
 
     info->matched_packets = matched;
     info->found = (matched > 0 && (info->sni || info->version ||
@@ -2765,7 +2827,10 @@ http_info_t* packet_analyzer_extract_http_info(capture_file *cf,
     }
 
     guint32 matched = 0;
-    for (guint32 framenum = 1; framenum <= cf->count; framenum++) {
+    GArray *pc_frames = pc_registry_frames(addr_a, addr_b);
+    const guint32 pc_n = pc_frames ? pc_frames->len : cf->count;
+    for (guint32 pc_i = 0; pc_i < pc_n; pc_i++) {
+        const guint32 framenum = pc_frames ? g_array_index(pc_frames, guint32, pc_i) : pc_i + 1;
         frame_data *fdata = frame_data_sequence_find(cf->provider.frames, framenum);
         if (!fdata || fdata->file_off < 0)
             continue;
@@ -2837,6 +2902,7 @@ http_info_t* packet_analyzer_extract_http_info(capture_file *cf,
     }
 
     epan_dissect_free(edt);
+    if (pc_frames) g_array_free(pc_frames, TRUE);
 
     info->matched_packets = matched;
     info->found = (info->request_count > 0 || info->response_count > 0);
@@ -3060,7 +3126,10 @@ smb_info_t* packet_analyzer_extract_smb_info(capture_file *cf,
     }
 
     guint32 matched = 0;
-    for (guint32 framenum = 1; framenum <= cf->count; framenum++) {
+    GArray *pc_frames = pc_registry_frames(addr_a, addr_b);
+    const guint32 pc_n = pc_frames ? pc_frames->len : cf->count;
+    for (guint32 pc_i = 0; pc_i < pc_n; pc_i++) {
+        const guint32 framenum = pc_frames ? g_array_index(pc_frames, guint32, pc_i) : pc_i + 1;
         frame_data *fdata = frame_data_sequence_find(cf->provider.frames, framenum);
         if (!fdata || fdata->file_off < 0)
             continue;
@@ -3131,6 +3200,7 @@ smb_info_t* packet_analyzer_extract_smb_info(capture_file *cf,
     }
 
     epan_dissect_free(edt);
+    if (pc_frames) g_array_free(pc_frames, TRUE);
 
     info->matched_packets = matched;
     info->found = (matched > 0);
@@ -3294,7 +3364,10 @@ kerberos_info_t* packet_analyzer_extract_kerberos_info(capture_file *cf,
     }
 
     guint32 matched = 0;
-    for (guint32 framenum = 1; framenum <= cf->count; framenum++) {
+    GArray *pc_frames = pc_registry_frames(addr_a, addr_b);
+    const guint32 pc_n = pc_frames ? pc_frames->len : cf->count;
+    for (guint32 pc_i = 0; pc_i < pc_n; pc_i++) {
+        const guint32 framenum = pc_frames ? g_array_index(pc_frames, guint32, pc_i) : pc_i + 1;
         frame_data *fdata = frame_data_sequence_find(cf->provider.frames, framenum);
         if (!fdata || fdata->file_off < 0)
             continue;
@@ -3365,6 +3438,7 @@ kerberos_info_t* packet_analyzer_extract_kerberos_info(capture_file *cf,
     }
 
     epan_dissect_free(edt);
+    if (pc_frames) g_array_free(pc_frames, TRUE);
 
     info->matched_packets = matched;
     info->found = (matched > 0);
@@ -3626,7 +3700,10 @@ email_info_t* packet_analyzer_extract_email_info(capture_file *cf,
     }
 
     guint32 matched = 0;
-    for (guint32 framenum = 1; framenum <= cf->count; framenum++) {
+    GArray *pc_frames = pc_registry_frames(addr_a, addr_b);
+    const guint32 pc_n = pc_frames ? pc_frames->len : cf->count;
+    for (guint32 pc_i = 0; pc_i < pc_n; pc_i++) {
+        const guint32 framenum = pc_frames ? g_array_index(pc_frames, guint32, pc_i) : pc_i + 1;
         frame_data *fdata = frame_data_sequence_find(cf->provider.frames, framenum);
         if (!fdata || fdata->file_off < 0)
             continue;
@@ -3706,6 +3783,7 @@ email_info_t* packet_analyzer_extract_email_info(capture_file *cf,
     g_free(ctx.last_pop_cmd);
 
     epan_dissect_free(edt);
+    if (pc_frames) g_array_free(pc_frames, TRUE);
 
     info->matched_packets = matched;
     info->found = (matched > 0);
@@ -4047,7 +4125,10 @@ sql_info_t* packet_analyzer_extract_sql_info(capture_file *cf,
     }
 
     guint32 matched = 0;
-    for (guint32 framenum = 1; framenum <= cf->count; framenum++) {
+    GArray *pc_frames = pc_registry_frames(addr_a, addr_b);
+    const guint32 pc_n = pc_frames ? pc_frames->len : cf->count;
+    for (guint32 pc_i = 0; pc_i < pc_n; pc_i++) {
+        const guint32 framenum = pc_frames ? g_array_index(pc_frames, guint32, pc_i) : pc_i + 1;
         frame_data *fdata = frame_data_sequence_find(cf->provider.frames, framenum);
         if (!fdata || fdata->file_off < 0)
             continue;
@@ -4121,6 +4202,7 @@ sql_info_t* packet_analyzer_extract_sql_info(capture_file *cf,
 
     g_free(ctx.last_pg_param_name);
     epan_dissect_free(edt);
+    if (pc_frames) g_array_free(pc_frames, TRUE);
 
     info->matched_packets = matched;
     info->found = (matched > 0);
@@ -4327,7 +4409,10 @@ voip_info_t* packet_analyzer_extract_voip_info(capture_file *cf,
     }
 
     guint32 matched = 0;
-    for (guint32 framenum = 1; framenum <= cf->count; framenum++) {
+    GArray *pc_frames = pc_registry_frames(addr_a, addr_b);
+    const guint32 pc_n = pc_frames ? pc_frames->len : cf->count;
+    for (guint32 pc_i = 0; pc_i < pc_n; pc_i++) {
+        const guint32 framenum = pc_frames ? g_array_index(pc_frames, guint32, pc_i) : pc_i + 1;
         frame_data *fdata = frame_data_sequence_find(cf->provider.frames, framenum);
         if (!fdata || fdata->file_off < 0)
             continue;
@@ -4400,6 +4485,7 @@ voip_info_t* packet_analyzer_extract_voip_info(capture_file *cf,
     }
 
     epan_dissect_free(edt);
+    if (pc_frames) g_array_free(pc_frames, TRUE);
 
     info->matched_packets = matched;
     info->found = (matched > 0);
@@ -4571,7 +4657,10 @@ l2_info_t* packet_analyzer_extract_l2_info(capture_file *cf,
     }
     guint32 matched = 0;
 
-    for (guint32 framenum = 1; framenum <= cf->count; framenum++) {
+    GArray *pc_frames = pc_registry_frames(addr_a, addr_b);
+    const guint32 pc_n = pc_frames ? pc_frames->len : cf->count;
+    for (guint32 pc_i = 0; pc_i < pc_n; pc_i++) {
+        const guint32 framenum = pc_frames ? g_array_index(pc_frames, guint32, pc_i) : pc_i + 1;
         frame_data *fdata = frame_data_sequence_find(cf->provider.frames, framenum);
         if (!fdata || fdata->file_off < 0) continue;
         if (cf->dfilter && !fdata->passed_dfilter) continue; /* Tier1: skip display-filtered frames */
@@ -4627,6 +4716,7 @@ l2_info_t* packet_analyzer_extract_l2_info(capture_file *cf,
     }
 
     epan_dissect_free(edt);
+    if (pc_frames) g_array_free(pc_frames, TRUE);
     info->matched_packets = matched;
     info->found = (matched > 0 && (info->ethertype_names || info->llc_dsap_ssap || info->vlan_ids));
     ws_log(WS_LOG_DOMAIN, LOG_LEVEL_INFO, "L2 analysis done: %u matched, found=%d", matched, info->found);
@@ -4815,7 +4905,10 @@ stp_info_t* packet_analyzer_extract_stp_info(capture_file *cf,
     }
     guint32 matched = 0;
 
-    for (guint32 framenum = 1; framenum <= cf->count; framenum++) {
+    GArray *pc_frames = pc_registry_frames(addr_a, addr_b);
+    const guint32 pc_n = pc_frames ? pc_frames->len : cf->count;
+    for (guint32 pc_i = 0; pc_i < pc_n; pc_i++) {
+        const guint32 framenum = pc_frames ? g_array_index(pc_frames, guint32, pc_i) : pc_i + 1;
         frame_data *fdata = frame_data_sequence_find(cf->provider.frames, framenum);
         if (!fdata || fdata->file_off < 0) continue;
         if (cf->dfilter && !fdata->passed_dfilter) continue; /* Tier1: skip display-filtered frames */
@@ -4871,6 +4964,7 @@ stp_info_t* packet_analyzer_extract_stp_info(capture_file *cf,
     }
 
     epan_dissect_free(edt);
+    if (pc_frames) g_array_free(pc_frames, TRUE);
     info->matched_packets = matched;
     if (!info->stp_variant && matched > 0) info->stp_variant = g_strdup("STP");
     /* WH: derive is_root — the STP root advertises itself as the root bridge */
@@ -4988,7 +5082,10 @@ lldp_info_t* packet_analyzer_extract_lldp_info(capture_file *cf,
     }
     guint32 matched = 0;
 
-    for (guint32 framenum = 1; framenum <= cf->count; framenum++) {
+    GArray *pc_frames = pc_registry_frames(addr_a, addr_b);
+    const guint32 pc_n = pc_frames ? pc_frames->len : cf->count;
+    for (guint32 pc_i = 0; pc_i < pc_n; pc_i++) {
+        const guint32 framenum = pc_frames ? g_array_index(pc_frames, guint32, pc_i) : pc_i + 1;
         frame_data *fdata = frame_data_sequence_find(cf->provider.frames, framenum);
         if (!fdata || fdata->file_off < 0) continue;
         if (cf->dfilter && !fdata->passed_dfilter) continue; /* Tier1: skip display-filtered frames */
@@ -5044,6 +5141,7 @@ lldp_info_t* packet_analyzer_extract_lldp_info(capture_file *cf,
     }
 
     epan_dissect_free(edt);
+    if (pc_frames) g_array_free(pc_frames, TRUE);
     info->matched_packets = matched;
     info->found = (matched > 0 && (info->chassis_id || info->system_name));
     ws_log(WS_LOG_DOMAIN, LOG_LEVEL_INFO, "LLDP analysis done: %u matched", matched);
@@ -5147,7 +5245,10 @@ lacp_info_t* packet_analyzer_extract_lacp_info(capture_file *cf,
     }
     guint32 matched = 0;
 
-    for (guint32 framenum = 1; framenum <= cf->count; framenum++) {
+    GArray *pc_frames = pc_registry_frames(addr_a, addr_b);
+    const guint32 pc_n = pc_frames ? pc_frames->len : cf->count;
+    for (guint32 pc_i = 0; pc_i < pc_n; pc_i++) {
+        const guint32 framenum = pc_frames ? g_array_index(pc_frames, guint32, pc_i) : pc_i + 1;
         frame_data *fdata = frame_data_sequence_find(cf->provider.frames, framenum);
         if (!fdata || fdata->file_off < 0) continue;
         if (cf->dfilter && !fdata->passed_dfilter) continue; /* Tier1: skip display-filtered frames */
@@ -5203,6 +5304,7 @@ lacp_info_t* packet_analyzer_extract_lacp_info(capture_file *cf,
     }
 
     epan_dissect_free(edt);
+    if (pc_frames) g_array_free(pc_frames, TRUE);
     info->matched_packets = matched;
     info->found = (matched > 0 && info->actor_system);
     ws_log(WS_LOG_DOMAIN, LOG_LEVEL_INFO, "LACP analysis done: %u matched", matched);
@@ -5284,7 +5386,10 @@ vlan_info_t* packet_analyzer_extract_vlan_info(capture_file *cf,
 
     guint32 matched = 0;
 
-    for (guint32 framenum = 1; framenum <= cf->count; framenum++) {
+    GArray *pc_frames = pc_registry_frames(addr_a, addr_b);
+    const guint32 pc_n = pc_frames ? pc_frames->len : cf->count;
+    for (guint32 pc_i = 0; pc_i < pc_n; pc_i++) {
+        const guint32 framenum = pc_frames ? g_array_index(pc_frames, guint32, pc_i) : pc_i + 1;
         frame_data *fdata = frame_data_sequence_find(cf->provider.frames, framenum);
         if (!fdata || fdata->file_off < 0) continue;
         if (cf->dfilter && !fdata->passed_dfilter) continue; /* Tier1: skip display-filtered frames */
@@ -5343,6 +5448,7 @@ vlan_info_t* packet_analyzer_extract_vlan_info(capture_file *cf,
     }
 
     epan_dissect_free(edt);
+    if (pc_frames) g_array_free(pc_frames, TRUE);
     info->matched_packets = matched;
     info->found = (matched > 0 && g_hash_table_size(info->vlan_id_counts) > 0);
     ws_log(WS_LOG_DOMAIN, LOG_LEVEL_INFO, "VLAN analysis done: %u matched", matched);
@@ -5471,7 +5577,10 @@ eap_info_t* packet_analyzer_extract_eap_info(capture_file *cf,
     }
     guint32 matched = 0;
 
-    for (guint32 framenum = 1; framenum <= cf->count; framenum++) {
+    GArray *pc_frames = pc_registry_frames(addr_a, addr_b);
+    const guint32 pc_n = pc_frames ? pc_frames->len : cf->count;
+    for (guint32 pc_i = 0; pc_i < pc_n; pc_i++) {
+        const guint32 framenum = pc_frames ? g_array_index(pc_frames, guint32, pc_i) : pc_i + 1;
         frame_data *fdata = frame_data_sequence_find(cf->provider.frames, framenum);
         if (!fdata || fdata->file_off < 0) continue;
         if (cf->dfilter && !fdata->passed_dfilter) continue; /* Tier1: skip display-filtered frames */
@@ -5527,6 +5636,7 @@ eap_info_t* packet_analyzer_extract_eap_info(capture_file *cf,
     }
 
     epan_dissect_free(edt);
+    if (pc_frames) g_array_free(pc_frames, TRUE);
     info->matched_packets = matched;
     info->found = (matched > 0 && (info->eap_types || info->success_count || info->failure_count));
     ws_log(WS_LOG_DOMAIN, LOG_LEVEL_INFO, "EAP analysis done: %u matched", matched);
@@ -5685,7 +5795,10 @@ macsec_info_t* packet_analyzer_extract_macsec_info(capture_file *cf,
     }
     guint32 matched = 0;
 
-    for (guint32 framenum = 1; framenum <= cf->count; framenum++) {
+    GArray *pc_frames = pc_registry_frames(addr_a, addr_b);
+    const guint32 pc_n = pc_frames ? pc_frames->len : cf->count;
+    for (guint32 pc_i = 0; pc_i < pc_n; pc_i++) {
+        const guint32 framenum = pc_frames ? g_array_index(pc_frames, guint32, pc_i) : pc_i + 1;
         frame_data *fdata = frame_data_sequence_find(cf->provider.frames, framenum);
         if (!fdata || fdata->file_off < 0) continue;
         if (cf->dfilter && !fdata->passed_dfilter) continue; /* Tier1: skip display-filtered frames */
@@ -5745,6 +5858,7 @@ macsec_info_t* packet_analyzer_extract_macsec_info(capture_file *cf,
     }
 
     epan_dissect_free(edt);
+    if (pc_frames) g_array_free(pc_frames, TRUE);
     info->matched_packets = matched;
     /* found = TRUE whenever there are matching frames (EtherType 0x88E5
      * confirms they are MACsec).  SecTAG sub-fields may be absent when
@@ -6588,7 +6702,10 @@ dns_info_t* packet_analyzer_extract_dns_info(capture_file *cf,
     }
     guint32 dns_packets = 0;
 
-    for (guint32 framenum = 1; framenum <= cf->count; framenum++) {
+    GArray *pc_frames = pc_registry_frames(addr_a, addr_b);
+    const guint32 pc_n = pc_frames ? pc_frames->len : cf->count;
+    for (guint32 pc_i = 0; pc_i < pc_n; pc_i++) {
+        const guint32 framenum = pc_frames ? g_array_index(pc_frames, guint32, pc_i) : pc_i + 1;
         frame_data *fdata = frame_data_sequence_find(cf->provider.frames, framenum);
         if (!fdata || fdata->file_off < 0) continue;
         if (cf->dfilter && !fdata->passed_dfilter) continue; /* Tier1: skip display-filtered frames */
@@ -6658,6 +6775,7 @@ dns_info_t* packet_analyzer_extract_dns_info(capture_file *cf,
     }
 
     epan_dissect_free(edt);
+    if (pc_frames) g_array_free(pc_frames, TRUE);
     info->matched_packets = dns_packets;
     info->found = (dns_packets > 0);
     ws_log(WS_LOG_DOMAIN, LOG_LEVEL_INFO,
@@ -6856,7 +6974,10 @@ icmp_info_t* packet_analyzer_extract_icmp_info(capture_file *cf,
         return info;
     }
 
-    for (guint32 framenum = 1; framenum <= cf->count; framenum++) {
+    GArray *pc_frames = pc_registry_frames(src_addr, dst_addr);
+    const guint32 pc_n = pc_frames ? pc_frames->len : cf->count;
+    for (guint32 pc_i = 0; pc_i < pc_n; pc_i++) {
+        const guint32 framenum = pc_frames ? g_array_index(pc_frames, guint32, pc_i) : pc_i + 1;
         frame_data *fdata = frame_data_sequence_find(cf->provider.frames, framenum);
         if (!fdata || fdata->file_off < 0) continue;
         if (cf->dfilter && !fdata->passed_dfilter) continue; /* Tier1: skip display-filtered frames */
@@ -6919,6 +7040,7 @@ icmp_info_t* packet_analyzer_extract_icmp_info(capture_file *cf,
     }
 
     epan_dissect_free(edt);
+    if (pc_frames) g_array_free(pc_frames, TRUE);
     info->found = (info->matched_packets > 0);
     return info;
 }
@@ -7178,7 +7300,10 @@ ldap_info_t* packet_analyzer_extract_ldap_info(capture_file *cf,
     }
     guint32 ldap_packets = 0;
 
-    for (guint32 framenum = 1; framenum <= cf->count; framenum++) {
+    GArray *pc_frames = pc_registry_frames(addr_a, addr_b);
+    const guint32 pc_n = pc_frames ? pc_frames->len : cf->count;
+    for (guint32 pc_i = 0; pc_i < pc_n; pc_i++) {
+        const guint32 framenum = pc_frames ? g_array_index(pc_frames, guint32, pc_i) : pc_i + 1;
         frame_data *fdata = frame_data_sequence_find(cf->provider.frames, framenum);
         if (!fdata || fdata->file_off < 0) continue;
         if (cf->dfilter && !fdata->passed_dfilter) continue; /* Tier1: skip display-filtered frames */
@@ -7254,6 +7379,7 @@ ldap_info_t* packet_analyzer_extract_ldap_info(capture_file *cf,
     }
 
     epan_dissect_free(edt);
+    if (pc_frames) g_array_free(pc_frames, TRUE);
     info->matched_packets = ldap_packets;
     info->found = (ldap_packets > 0);
     ws_log(WS_LOG_DOMAIN, LOG_LEVEL_INFO,
@@ -7498,7 +7624,10 @@ snmp_info_t* packet_analyzer_extract_snmp_info(capture_file *cf,
     }
     guint32 snmp_packets = 0;
 
-    for (guint32 framenum = 1; framenum <= cf->count; framenum++) {
+    GArray *pc_frames = pc_registry_frames(addr_a, addr_b);
+    const guint32 pc_n = pc_frames ? pc_frames->len : cf->count;
+    for (guint32 pc_i = 0; pc_i < pc_n; pc_i++) {
+        const guint32 framenum = pc_frames ? g_array_index(pc_frames, guint32, pc_i) : pc_i + 1;
         frame_data *fdata = frame_data_sequence_find(cf->provider.frames, framenum);
         if (!fdata || fdata->file_off < 0) continue;
         if (cf->dfilter && !fdata->passed_dfilter) continue; /* Tier1: skip display-filtered frames */
@@ -7571,6 +7700,7 @@ snmp_info_t* packet_analyzer_extract_snmp_info(capture_file *cf,
     }
 
     epan_dissect_free(edt);
+    if (pc_frames) g_array_free(pc_frames, TRUE);
     info->matched_packets = snmp_packets;
     info->found = (snmp_packets > 0);
     ws_log(WS_LOG_DOMAIN, LOG_LEVEL_INFO,
@@ -7788,7 +7918,10 @@ syslog_info_t* packet_analyzer_extract_syslog_info(capture_file *cf,
     }
     guint32 syslog_packets = 0;
 
-    for (guint32 framenum = 1; framenum <= cf->count; framenum++) {
+    GArray *pc_frames = pc_registry_frames(addr_a, addr_b);
+    const guint32 pc_n = pc_frames ? pc_frames->len : cf->count;
+    for (guint32 pc_i = 0; pc_i < pc_n; pc_i++) {
+        const guint32 framenum = pc_frames ? g_array_index(pc_frames, guint32, pc_i) : pc_i + 1;
         frame_data *fdata = frame_data_sequence_find(cf->provider.frames, framenum);
         if (!fdata || fdata->file_off < 0) continue;
         if (cf->dfilter && !fdata->passed_dfilter) continue; /* Tier1: skip display-filtered frames */
@@ -7860,6 +7993,7 @@ syslog_info_t* packet_analyzer_extract_syslog_info(capture_file *cf,
     }
 
     epan_dissect_free(edt);
+    if (pc_frames) g_array_free(pc_frames, TRUE);
     info->matched_packets = syslog_packets;
     info->found = (syslog_packets > 0);
     ws_log(WS_LOG_DOMAIN, LOG_LEVEL_INFO,
@@ -8245,7 +8379,10 @@ ssh_info_t* packet_analyzer_extract_ssh_info(capture_file *cf,
     }
     guint32 ssh_packets = 0;
 
-    for (guint32 framenum = 1; framenum <= cf->count; framenum++) {
+    GArray *pc_frames = pc_registry_frames(addr_a, addr_b);
+    const guint32 pc_n = pc_frames ? pc_frames->len : cf->count;
+    for (guint32 pc_i = 0; pc_i < pc_n; pc_i++) {
+        const guint32 framenum = pc_frames ? g_array_index(pc_frames, guint32, pc_i) : pc_i + 1;
         frame_data *fdata = frame_data_sequence_find(cf->provider.frames, framenum);
         if (!fdata || fdata->file_off < 0) continue;
         if (cf->dfilter && !fdata->passed_dfilter) continue; /* Tier1: skip display-filtered frames */
@@ -8320,6 +8457,7 @@ ssh_info_t* packet_analyzer_extract_ssh_info(capture_file *cf,
     }
 
     epan_dissect_free(edt);
+    if (pc_frames) g_array_free(pc_frames, TRUE);
     info->matched_packets = ssh_packets;
     info->found = (ssh_packets > 0);
 
@@ -8491,7 +8629,10 @@ ftp_info_t* packet_analyzer_extract_ftp_info(capture_file *cf,
     ftp_walk_ctx_t  ctx = { .info = info, .last_cmd = NULL };
     guint32 matched = 0;
 
-    for (guint32 framenum = 1; framenum <= cf->count; framenum++) {
+    GArray *pc_frames = pc_registry_frames(addr_a, addr_b);
+    const guint32 pc_n = pc_frames ? pc_frames->len : cf->count;
+    for (guint32 pc_i = 0; pc_i < pc_n; pc_i++) {
+        const guint32 framenum = pc_frames ? g_array_index(pc_frames, guint32, pc_i) : pc_i + 1;
         frame_data *fdata = frame_data_sequence_find(cf->provider.frames, framenum);
         if (!fdata || fdata->file_off < 0) continue;
         if (cf->dfilter && !fdata->passed_dfilter) continue; /* Tier1: skip display-filtered frames */
@@ -8562,6 +8703,7 @@ ftp_info_t* packet_analyzer_extract_ftp_info(capture_file *cf,
     }
 
     epan_dissect_free(edt);
+    if (pc_frames) g_array_free(pc_frames, TRUE);
     info->matched_packets = matched;
     info->found = (matched > 0);
     ws_log(WS_LOG_DOMAIN, LOG_LEVEL_INFO,
@@ -8732,7 +8874,10 @@ telnet_info_t* packet_analyzer_extract_telnet_info(capture_file *cf,
     telnet_walk_ctx_t  ctx = { .info = info, .cur_cmd = 0 };
     guint32 matched = 0;
 
-    for (guint32 framenum = 1; framenum <= cf->count; framenum++) {
+    GArray *pc_frames = pc_registry_frames(addr_a, addr_b);
+    const guint32 pc_n = pc_frames ? pc_frames->len : cf->count;
+    for (guint32 pc_i = 0; pc_i < pc_n; pc_i++) {
+        const guint32 framenum = pc_frames ? g_array_index(pc_frames, guint32, pc_i) : pc_i + 1;
         frame_data *fdata = frame_data_sequence_find(cf->provider.frames, framenum);
         if (!fdata || fdata->file_off < 0) continue;
         if (cf->dfilter && !fdata->passed_dfilter) continue; /* Tier1: skip display-filtered frames */
@@ -8801,6 +8946,7 @@ telnet_info_t* packet_analyzer_extract_telnet_info(capture_file *cf,
     }
 
     epan_dissect_free(edt);
+    if (pc_frames) g_array_free(pc_frames, TRUE);
     info->matched_packets = matched;
     info->found = (matched > 0);
     ws_log(WS_LOG_DOMAIN, LOG_LEVEL_INFO,
@@ -8938,7 +9084,10 @@ nbns_info_t *packet_analyzer_extract_nbns_info(capture_file *cf,
     nbns_walk_ctx_t  ctx = { .info = info };
     guint32 matched = 0;
 
-    for (guint32 framenum = 1; framenum <= cf->count; framenum++) {
+    GArray *pc_frames = pc_registry_frames(addr_a, addr_b);
+    const guint32 pc_n = pc_frames ? pc_frames->len : cf->count;
+    for (guint32 pc_i = 0; pc_i < pc_n; pc_i++) {
+        const guint32 framenum = pc_frames ? g_array_index(pc_frames, guint32, pc_i) : pc_i + 1;
         frame_data *fdata = frame_data_sequence_find(cf->provider.frames, framenum);
         if (!fdata || fdata->file_off < 0) continue;
         if (cf->dfilter && !fdata->passed_dfilter) continue; /* Tier1: skip display-filtered frames */
@@ -9005,6 +9154,7 @@ nbns_info_t *packet_analyzer_extract_nbns_info(capture_file *cf,
     }
 
     epan_dissect_free(edt);
+    if (pc_frames) g_array_free(pc_frames, TRUE);
     info->matched_packets = matched;
     info->found = (matched > 0);
     ws_log(WS_LOG_DOMAIN, LOG_LEVEL_INFO,
@@ -9115,7 +9265,10 @@ nbdgm_info_t *packet_analyzer_extract_nbdgm_info(capture_file *cf,
     nbdgm_walk_ctx_t  ctx = { .info = info };
     guint32 matched = 0;
 
-    for (guint32 framenum = 1; framenum <= cf->count; framenum++) {
+    GArray *pc_frames = pc_registry_frames(addr_a, addr_b);
+    const guint32 pc_n = pc_frames ? pc_frames->len : cf->count;
+    for (guint32 pc_i = 0; pc_i < pc_n; pc_i++) {
+        const guint32 framenum = pc_frames ? g_array_index(pc_frames, guint32, pc_i) : pc_i + 1;
         frame_data *fdata = frame_data_sequence_find(cf->provider.frames, framenum);
         if (!fdata || fdata->file_off < 0) continue;
         if (cf->dfilter && !fdata->passed_dfilter) continue; /* Tier1: skip display-filtered frames */
@@ -9179,6 +9332,7 @@ nbdgm_info_t *packet_analyzer_extract_nbdgm_info(capture_file *cf,
     }
 
     epan_dissect_free(edt);
+    if (pc_frames) g_array_free(pc_frames, TRUE);
     info->matched_packets = matched;
     info->found = (matched > 0);
     ws_log(WS_LOG_DOMAIN, LOG_LEVEL_INFO,
@@ -9270,7 +9424,10 @@ nbss_info_t *packet_analyzer_extract_nbss_info(capture_file *cf,
     nbss_walk_ctx_t  ctx = { .info = info };
     guint32 matched = 0;
 
-    for (guint32 framenum = 1; framenum <= cf->count; framenum++) {
+    GArray *pc_frames = pc_registry_frames(addr_a, addr_b);
+    const guint32 pc_n = pc_frames ? pc_frames->len : cf->count;
+    for (guint32 pc_i = 0; pc_i < pc_n; pc_i++) {
+        const guint32 framenum = pc_frames ? g_array_index(pc_frames, guint32, pc_i) : pc_i + 1;
         frame_data *fdata = frame_data_sequence_find(cf->provider.frames, framenum);
         if (!fdata || fdata->file_off < 0) continue;
         if (cf->dfilter && !fdata->passed_dfilter) continue; /* Tier1: skip display-filtered frames */
@@ -9344,6 +9501,7 @@ nbss_info_t *packet_analyzer_extract_nbss_info(capture_file *cf,
     }
 
     epan_dissect_free(edt);
+    if (pc_frames) g_array_free(pc_frames, TRUE);
     info->matched_packets = matched;
     info->found = (matched > 0);
     ws_log(WS_LOG_DOMAIN, LOG_LEVEL_INFO,
@@ -9440,11 +9598,33 @@ static void walk_tcp_stat_tree(proto_tree *node, gpointer data)
     proto_tree_children_foreach(node, walk_tcp_stat_tree, ctx);
 }
 
+/* Sorted, de-duplicated union of two pairs' frame lists (a conversation is two
+ * directional pairs). NULL when either list is missing: the caller then scans
+ * the whole capture as before. */
+static GArray *pc_merge_frame_lists(const GArray *a, const GArray *b)
+{
+    if (!a && !b) return NULL;
+    GArray *out = g_array_sized_new(FALSE, FALSE, sizeof(guint32), (a ? a->len : 0) + (b ? b->len : 0));
+    guint i = 0, j = 0, na = a ? a->len : 0, nb = b ? b->len : 0;
+    guint32 last = 0;
+    while (i < na || j < nb) {
+        guint32 x;
+        if (j >= nb || (i < na && g_array_index(a, guint32, i) <= g_array_index(b, guint32, j)))
+            x = g_array_index(a, guint32, i++);
+        else
+            x = g_array_index(b, guint32, j++);
+        if (x != last) { g_array_append_val(out, x); last = x; }
+    }
+    return out;
+}
+
 tcp_stat_info_t *packet_analyzer_extract_tcp_stat_info(capture_file *cf,
                                                         const gchar  *addr_a,
                                                         const gchar  *addr_b,
                                                         guint16       port,
-                                                        gboolean      addr_is_mac)
+                                                        gboolean      addr_is_mac,
+                                                        const GArray *frames_a,
+                                                        const GArray *frames_b)
 {
     if (!cf || cf->state != FILE_READ_DONE || !cf->provider.frames || cf->count == 0)
         return NULL;
@@ -9458,7 +9638,10 @@ tcp_stat_info_t *packet_analyzer_extract_tcp_stat_info(capture_file *cf,
     tcp_stat_walk_ctx_t  ctx = { .info = info, .this_pkt_is_syn = FALSE };
     guint32 matched = 0;
 
-    for (guint32 framenum = 1; framenum <= cf->count; framenum++) {
+    GArray *pc_frames = pc_merge_frame_lists(frames_a, frames_b);
+    const guint32 pc_n = pc_frames ? pc_frames->len : cf->count;
+    for (guint32 pc_i = 0; pc_i < pc_n; pc_i++) {
+        const guint32 framenum = pc_frames ? g_array_index(pc_frames, guint32, pc_i) : pc_i + 1;
         frame_data *fdata = frame_data_sequence_find(cf->provider.frames, framenum);
         if (!fdata || fdata->file_off < 0) continue;
         if (cf->dfilter && !fdata->passed_dfilter) continue; /* Tier1: skip display-filtered frames */
@@ -9523,6 +9706,7 @@ tcp_stat_info_t *packet_analyzer_extract_tcp_stat_info(capture_file *cf,
     }
 
     epan_dissect_free(edt);
+    if (pc_frames) g_array_free(pc_frames, TRUE);
 
     /* Sanitise mins in case no packets matched */
     if (info->win_min == G_MAXUINT32) info->win_min = 0;
@@ -9572,7 +9756,8 @@ static gint pc_flow_cmp(gconstpointer a, gconstpointer b)
 GPtrArray *packet_analyzer_extract_tcp_flows(capture_file *cf, const gchar *addr_a,
                                              const gchar *addr_b, guint16 port,
                                              gboolean addr_is_mac, guint max_flows,
-                                             gboolean want_payload)
+                                             gboolean want_payload,
+                                             const GArray *frames_a, const GArray *frames_b)
 {
     if (!cf || cf->state != FILE_READ_DONE || !cf->provider.frames || cf->count == 0)
         return NULL;
@@ -9582,11 +9767,14 @@ GPtrArray *packet_analyzer_extract_tcp_flows(capture_file *cf, const gchar *addr
     GHashTable *by_stream = g_hash_table_new(g_direct_hash, g_direct_equal);
     epan_dissect_t *edt = epan_dissect_new(cf->epan, TRUE, TRUE);
 
-    for (guint32 framenum = 1; framenum <= cf->count; framenum++) {
+    GArray *pc_frames = pc_merge_frame_lists(frames_a, frames_b);
+    const guint32 pc_n = pc_frames ? pc_frames->len : cf->count;
+    for (guint32 pc_i = 0; pc_i < pc_n; pc_i++) {
+        const guint32 framenum = pc_frames ? g_array_index(pc_frames, guint32, pc_i) : pc_i + 1;
         frame_data *fdata = frame_data_sequence_find(cf->provider.frames, framenum);
         if (!fdata || fdata->file_off < 0) continue;
         if (cf->dfilter && !fdata->passed_dfilter) continue;
-        if ((framenum % 1500) == 0) circle_vis_pump_events();
+        if ((pc_i % 1500) == 1499) circle_vis_pump_events();
 
         int err = 0; gchar *err_info_str = NULL;
         wtap_rec rec; gboolean read_ok;
@@ -9691,6 +9879,7 @@ GPtrArray *packet_analyzer_extract_tcp_flows(capture_file *cf, const gchar *addr
     }
 
     epan_dissect_free(edt);
+    if (pc_frames) g_array_free(pc_frames, TRUE);
     g_hash_table_destroy(by_stream);
     g_ptr_array_sort(flows, pc_flow_cmp);
     if (flows->len == 0) { packet_analyzer_free_tcp_flows(flows); return NULL; }
@@ -9742,7 +9931,9 @@ udp_stat_info_t *packet_analyzer_extract_udp_stat_info(capture_file *cf,
                                                         const gchar  *addr_a,
                                                         const gchar  *addr_b,
                                                         guint16       port,
-                                                        gboolean      addr_is_mac)
+                                                        gboolean      addr_is_mac,
+                                                        const GArray *frames_a,
+                                                        const GArray *frames_b)
 {
     if (!cf || cf->state != FILE_READ_DONE || !cf->provider.frames || cf->count == 0)
         return NULL;
@@ -9754,7 +9945,10 @@ udp_stat_info_t *packet_analyzer_extract_udp_stat_info(capture_file *cf,
     epan_dissect_t      *edt = epan_dissect_new(cf->epan, TRUE, TRUE);
     guint32 matched = 0;
 
-    for (guint32 framenum = 1; framenum <= cf->count; framenum++) {
+    GArray *pc_frames = pc_merge_frame_lists(frames_a, frames_b);
+    const guint32 pc_n = pc_frames ? pc_frames->len : cf->count;
+    for (guint32 pc_i = 0; pc_i < pc_n; pc_i++) {
+        const guint32 framenum = pc_frames ? g_array_index(pc_frames, guint32, pc_i) : pc_i + 1;
         frame_data *fdata = frame_data_sequence_find(cf->provider.frames, framenum);
         if (!fdata || fdata->file_off < 0) continue;
         if (cf->dfilter && !fdata->passed_dfilter) continue; /* Tier1: skip display-filtered frames */
@@ -9826,6 +10020,7 @@ udp_stat_info_t *packet_analyzer_extract_udp_stat_info(capture_file *cf,
     }
 
     epan_dissect_free(edt);
+    if (pc_frames) g_array_free(pc_frames, TRUE);
 
     if (info->payload_min == G_MAXUINT32) info->payload_min = 0;
 

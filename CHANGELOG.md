@@ -15,6 +15,16 @@ All notable changes to PacketCircle will be documented in this file.
 - **Compare conversations**: diff of two conversations of the same capture (A reference, B suspect)
   with better/worse verdicts, "show differences only" and a summary.
 - ACK round-trip time per connection collected from `tcp.analysis.ack_rtt`.
+- **Protocol button** in the connection panel, named after the detected protocol of the selected
+  port (HTTP, FTP, DNS, TLS, SSH, SMB, …); opens that protocol's analysis. Shown only when
+  PacketCircle has an analysis for the protocol.
+
+### Performance
+- Conversation dialogs (TCP Details, TCP Stats, Follow TCP, Compare, UDP Details and the protocol
+  analyses such as HTTP, FTP, DNS, TLS, L2) no longer re-dissect the whole capture: the main pass
+  records each conversation's frame numbers and the dialogs dissect only those
+  (about 10 s → near-instant on a 20k-packet mixed capture). ARP and DHCP still scan the capture.
+- Compare reuses each side's results while switching port or "Show differences only".
 
 ## [0.6.0] - 2026-12-04 — Wireshark 5.0 support, TCP Quality score, Expert Info
 

@@ -4,7 +4,7 @@
 # =============================================================================
 #
 # Supports:
-#   - Installing v.0.5.2 (latest) or v.0.4.7 (stable legacy)
+#   - Installing v.0.6.1 (latest) or v.0.4.7 (stable legacy)
 #   - Two flavors: Standard (default) or Experimental (enables Graph View)
 #   - Detecting an already-installed version
 #   - Upgrading, downgrading, and uninstalling
@@ -18,7 +18,7 @@
 #
 # Binaries per release folder (v.X.Y.Z/):
 #   packetcircle.so        universal build for Wireshark 4.6.x
-#   packetcircle-ws50.so   universal build for Wireshark 5.0.x (from v.0.6.0 on)
+#   packetcircle-ws50.so   universal build for Wireshark 5.0.x (from v.0.6.1 on)
 #
 # Usage:
 #   chmod +x install.sh && ./install.sh
@@ -28,7 +28,7 @@ set -e
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PLUGIN_NAME="packetcircle.so"
-LATEST_VERSION="0.5.4"
+LATEST_VERSION="0.6.1"
 LEGACY_VERSION="0.4.7"
 
 RED='\033[0;31m'
@@ -43,7 +43,7 @@ printf "\n"
 printf "${BLUE}╔══════════════════════════════════════════════════╗${NC}\n"
 printf "${BLUE}║   PacketCircle Installer for macOS               ║${NC}\n"
 printf "${BLUE}║   Universal Binary (Intel + Apple Silicon)       ║${NC}\n"
-printf "${BLUE}║   Available: v.0.5.4 (latest), v.0.4.7           ║${NC}\n"
+printf "${BLUE}║   Available: v.0.6.1 (latest), v.0.4.7           ║${NC}\n"
 printf "${BLUE}╚══════════════════════════════════════════════════╝${NC}\n"
 printf "\n"
 
@@ -220,10 +220,10 @@ if [ "$INSTALLED_VERSION" = "$LATEST_VERSION" ]; then
     printf "  ${GREEN}1${NC}) v.%s ${BOLD}(latest)${NC}   — already installed, reinstall\n" "$LATEST_VERSION"
     printf "  ${YELLOW}2${NC}) v.%s             — downgrade to stable legacy\n" "$LEGACY_VERSION"
 elif [ "$INSTALLED_VERSION" = "$LEGACY_VERSION" ]; then
-    printf "  ${GREEN}1${NC}) v.%s ${BOLD}(latest)${NC}   — upgrade (recommended): circle default layout, macOS crash fix\n" "$LATEST_VERSION"
+    printf "  ${GREEN}1${NC}) v.%s ${BOLD}(latest)${NC}   — upgrade (recommended)\n" "$LATEST_VERSION"
     printf "  ${YELLOW}2${NC}) v.%s             — already installed, reinstall\n" "$LEGACY_VERSION"
 else
-    printf "  ${GREEN}1${NC}) v.%s ${BOLD}(latest)${NC}   — 3-page PDF, graph view (opt-in), circle default layout, macOS crash fix\n" "$LATEST_VERSION"
+    printf "  ${GREEN}1${NC}) v.%s ${BOLD}(latest)${NC}   — Wireshark 5.0, native-style circle view, TCP quality score, compare conversations\n" "$LATEST_VERSION"
     printf "  ${YELLOW}2${NC}) v.%s             — stable legacy: table view, protocol info dialogs, Wi-Fi mode\n" "$LEGACY_VERSION"
 fi
 
@@ -243,7 +243,7 @@ PLUGIN_FILE="$SCRIPT_DIR/v.${SELECTED_VERSION}/$SOURCE_BINARY"
 if [ ! -f "$PLUGIN_FILE" ]; then
     printf "${RED}Error: Binary not found: %s${NC}\n" "$PLUGIN_FILE"
     if [ "$PLUGIN_TYPE" = "ui" ]; then
-        printf "  v.%s has no Wireshark 5.0 build. Choose a newer version (v.0.6.0 or later).\n" "$SELECTED_VERSION"
+        printf "  v.%s has no Wireshark 5.0 build. Choose a newer version (v.0.6.1 or later).\n" "$SELECTED_VERSION"
     fi
     exit 1
 fi

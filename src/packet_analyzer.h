@@ -153,6 +153,10 @@ typedef struct _comm_pair {
     gdouble  tcpq_ack_rtt_max_ms;
     gdouble  tcpq_ack_rtt_sum_ms;
     guint32  tcpq_ack_rtt_count;
+
+    /* Frame numbers of this pair (ascending), recorded in the main pass so that
+     * per-conversation extracts re-dissect only these frames. */
+    GArray  *frame_nums;
 } comm_pair_t;
 
 /* ── Expert info ─────────────────────────────────────────────────────────── */
@@ -1295,7 +1299,8 @@ tcp_stat_info_t *packet_analyzer_extract_tcp_stat_info(capture_file *cf,
                                                         const gchar  *addr_a,
                                                         const gchar  *addr_b,
                                                         guint16       port,
-                                                        gboolean      addr_is_mac);
+                                                        gboolean      addr_is_mac,
+                                          const GArray *frames_a, const GArray *frames_b);
 void packet_analyzer_free_tcp_stat_info(tcp_stat_info_t *info);
 
 /* ── Per-connection TCP flows: segments, payload and time series ─────────────
@@ -1333,7 +1338,8 @@ typedef struct {
 GPtrArray *packet_analyzer_extract_tcp_flows(capture_file *cf, const gchar *addr_a,
                                              const gchar *addr_b, guint16 port,
                                              gboolean addr_is_mac, guint max_flows,
-                                             gboolean want_payload);
+                                             gboolean want_payload,
+                                          const GArray *frames_a, const GArray *frames_b);
 void packet_analyzer_free_tcp_flows(GPtrArray *flows);
 
 /* ── Generic UDP Transport Statistics ───────────────────────────────────
@@ -1355,7 +1361,8 @@ udp_stat_info_t *packet_analyzer_extract_udp_stat_info(capture_file *cf,
                                                         const gchar  *addr_a,
                                                         const gchar  *addr_b,
                                                         guint16       port,
-                                                        gboolean      addr_is_mac);
+                                                        gboolean      addr_is_mac,
+                                          const GArray *frames_a, const GArray *frames_b);
 void packet_analyzer_free_udp_stat_info(udp_stat_info_t *info);
 
 #ifdef __cplusplus

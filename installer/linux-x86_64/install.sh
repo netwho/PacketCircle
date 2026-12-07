@@ -4,7 +4,7 @@
 # =============================================================================
 #
 # Supports:
-#   - Installing v.0.5.4 (latest) or v.0.4.7 (stable legacy)
+#   - Installing v.0.6.1 (latest) or v.0.4.7 (stable legacy)
 #   - Two flavors: Standard (default) or Experimental (enables Graph View)
 #   - Detecting an already-installed version
 #   - Upgrading, downgrading, and uninstalling
@@ -15,7 +15,7 @@
 #   ~/.local/lib/wireshark/plugins/5.0/ui/           Wireshark 5.0  (UI plugin; menu API moved to libuiqt_plugin)
 #
 # Binaries are in version subdirectories next to this script:
-#   v.0.5.4/packetcircle-wsNN.so   (ws40, ws42, ws44, ws46; ws50 from v.0.6.0 on)
+#   v.0.6.1/packetcircle-wsNN.so   (ws40, ws42, ws44, ws46; ws50 from v.0.6.1 on)
 #   v.0.4.7/packetcircle-wsNN.so   (ws40, ws42, ws44, ws46)
 #
 # Usage:
@@ -26,7 +26,7 @@ set -e
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PLUGIN_NAME="packetcircle.so"
-LATEST_VERSION="0.5.4"
+LATEST_VERSION="0.6.1"
 LEGACY_VERSION="0.4.7"
 
 RED='\033[0;31m'
@@ -43,7 +43,7 @@ printf "${BLUE}╔════════════════════�
 printf "${BLUE}║   PacketCircle Installer for Linux               ║${NC}\n"
 printf "${BLUE}║   x86_64 (64-bit Intel/AMD)                      ║${NC}\n"
 printf "${BLUE}║   Wireshark 4.0.x, 4.2.x, 4.4.x, 4.6.x, 5.0.x    ║${NC}\n"
-printf "${BLUE}║   Available: v.0.5.4 (latest), v.0.4.7           ║${NC}\n"
+printf "${BLUE}║   Available: v.0.6.1 (latest), v.0.4.7           ║${NC}\n"
 printf "${BLUE}╚══════════════════════════════════════════════════╝${NC}\n"
 printf "\n"
 
@@ -67,7 +67,7 @@ printf "  Plugin binaries in this installer:\n"
 VLATEST_OK=1
 for ws in ws40 ws42 ws44 ws46 ws50; do
     f="$SCRIPT_DIR/v.${LATEST_VERSION}/packetcircle-${ws}.so"
-    if [ "$ws" = "ws50" ] && [ ! -f "$f" ]; then continue; fi   # ws50 ships from v.0.6.0 on
+    if [ "$ws" = "ws50" ] && [ ! -f "$f" ]; then continue; fi   # ws50 ships from v.0.6.1 on
     if [ -f "$f" ]; then
         sz=$(ls -lh "$f" | awk '{print $5}')
         printf "    ${GREEN}[FOUND]${NC}   v.%s/packetcircle-%s.so  (%s)\n" "$LATEST_VERSION" "$ws" "$sz"
@@ -370,7 +370,7 @@ elif [ "$INSTALLED_VERSION" = "$LEGACY_VERSION" ]; then
     printf "  ${GREEN}1${NC}) v.%s ${BOLD}(latest)${NC}   — upgrade (recommended)\n" "$LATEST_VERSION"
     printf "  ${YELLOW}2${NC}) v.%s             — already installed, reinstall\n" "$LEGACY_VERSION"
 else
-    printf "  ${GREEN}1${NC}) v.%s ${BOLD}(latest)${NC}   — 3-page PDF reports, graph view (opt-in), TCP Window analysis\n" "$LATEST_VERSION"
+    printf "  ${GREEN}1${NC}) v.%s ${BOLD}(latest)${NC}   — Wireshark 5.0, native-style circle view, TCP quality score, compare conversations\n" "$LATEST_VERSION"
     printf "  ${YELLOW}2${NC}) v.%s             — stable legacy: table view, protocol info dialogs, Wi-Fi mode\n" "$LEGACY_VERSION"
 fi
 

@@ -9245,6 +9245,35 @@ bool ConnectionPopup::isLayer2Protocol(const gchar *proto)
 /* Forward declaration — defined after the ConnectionPopup constructor */
 static QString extractRawMAC(const QString &addr);
 
+/* Protocol with a dedicated PacketCircle analysis dialog, matched from a port row.
+ * Same mapping as the right-click "… Protocol Information" entry; `button` is the
+ * short name shown on the panel's protocol button. */
+struct PcProtoMatch { int id; const char *button; const char *label; };
+static PcProtoMatch pcProtoForPort(quint16 p, bool tcp, bool udp)
+{
+    if (tcp && p == 22)                                            return { 13, "SSH",      "SSH / SFTP / SCP" };
+    if ((tcp||udp) && p == 443)                                    return {  1, "TLS",      "TLS / HTTPS" };
+    if (tcp && p == 80)                                            return {  2, "HTTP",     "HTTP" };
+    if (tcp && (p == 445 || p == 135))                             return {  3, "SMB",      "SMB / DCE-RPC" };
+    if ((tcp||udp) && p == 88)                                     return {  4, "Kerberos", "Kerberos" };
+    if (tcp && (p == 25 || p == 465 || p == 587))                 return {  5, "SMTP",     "SMTP / Email" };
+    if (tcp && (p == 143 || p == 993))                             return {  5, "IMAP",     "IMAP / Email" };
+    if (tcp && (p == 110 || p == 995))                             return {  5, "POP3",     "POP3 / Email" };
+    if (tcp && (p == 1433 || p == 3306 || p == 5432))             return {  6, p == 1433 ? "MS SQL" : p == 3306 ? "MySQL" : "PostgreSQL", "SQL Database" };
+    if ((tcp||udp) && (p == 5060 || p == 5061))                   return {  7, "SIP",      "VoIP / SIP" };
+    if (udp && (p == 67 || p == 68))                               return {  8, "DHCP",     "DHCP" };
+    if ((udp||tcp) && p == 53)                                     return {  9, "DNS",      "DNS" };
+    if (tcp && (p == 389 || p == 636 || p == 3268 || p == 3269))  return { 10, "LDAP",     "LDAP" };
+    if ((udp||tcp) && (p == 161 || p == 162))                     return { 11, "SNMP",     "SNMP" };
+    if ((udp||tcp) && (p == 514 || p == 601 || p == 6514))        return { 12, "Syslog",   "Syslog" };
+    if (tcp && (p == 21 || p == 20 || p == 990))                  return { 14, "FTP",      "FTP" };
+    if (tcp && (p == 23 || p == 992))                              return { 15, "Telnet",   "Telnet" };
+    if (udp && p == 137)                                           return { 16, "NBNS",     "NBNS" };
+    if (udp && p == 138)                                           return { 17, "NetBIOS DGM", "NetBIOS Datagram" };
+    if (tcp && p == 139)                                           return { 18, "NBSS",     "NetBIOS Session (NBSS)" };
+    return { 0, nullptr, nullptr };
+}
+
 ConnectionPopup::ConnectionPopup(comm_pair_t *pair, comm_pair_t *reversePair, gboolean useMAC, QWidget *parent)
     : QWidget(parent)
     , m_pair(pair)
@@ -9650,15 +9679,48 @@ ConnectionPopup::ConnectionPopup(comm_pair_t *pair, comm_pair_t *reversePair, gb
             bCompare->setToolTip("Compare this conversation with another one from the same capture (TCP ports only)");
             for (QPushButton *b : {bFilter, bFollow, bDetails, bGraphs, bCompare}) { b->setStyleSheet(btnCss); b->setCursor(Qt::PointingHandCursor); bl->addWidget(b); }
             bl->addStretch(1);
+
+            /* Protocol button: named after the detected protocol of the selected port
+             * (HTTP, FTP, DNS…) and shown only when PacketCircle has an analysis for it. */
+            QWidget *protoRow = new QWidget(this);
+            QHBoxLayout *pl = new QHBoxLayout(protoRow);
+            pl->setContentsMargins(0, 2, 0, 0);
+            pl->setSpacing(6);
+            QPushButton *bProto = new QPushButton(this);
+            bProto->setCursor(Qt::PointingHandCursor);
+            bProto->setStyleSheet(dark
+                ? "QPushButton { background:#1f6feb; color:#ffffff; border:1px solid #2f81f7; border-radius:6px; padding:5px 12px; font-size:11px; font-weight:600; }"
+                  "QPushButton:hover { background:#2f81f7; } QPushButton:disabled { background:#2b2e34; color:#6b7078; border-color:#2f3238; }"
+                : "QPushButton { background:#0969da; color:#ffffff; border:1px solid #0860ca; border-radius:6px; padding:5px 12px; font-size:11px; font-weight:600; }"
+                  "QPushButton:hover { background:#0860ca; } QPushButton:disabled { background:#f1f3f5; color:#9aa0a8; border-color:#c8ccd2; }");
+            QLabel *protoHint = new QLabel(this);
+            protoHint->setStyleSheet(dark ? "color:#8b9099; font-size:11px;" : "color:#6b7280; font-size:11px;");
+            pl->addWidget(bProto);
+            pl->addWidget(protoHint);
+            pl->addStretch(1);
+            layout->addWidget(protoRow);
             layout->addWidget(btnRow);
 
-            auto syncButtons = [this, bFollow, bGraphs, bDetails, bCompare]() {
+            auto syncButtons = [this, bFollow, bGraphs, bDetails, bCompare, bProto, protoHint, protoRow]() {
                 int r = m_table->currentRow();
-                bool tcp = r >= 0 && r < m_rowData.size() && m_rowData[r].isTcp;
+                bool valid = r >= 0 && r < m_rowData.size();
+                bool tcp = valid && m_rowData[r].isTcp;
                 bFollow->setEnabled(tcp);
                 bGraphs->setEnabled(tcp);
                 bDetails->setEnabled(tcp);
                 bCompare->setEnabled(tcp);
+                PcProtoMatch pm = valid ? pcProtoForPort(m_rowData[r].port, m_rowData[r].isTcp, m_rowData[r].isUdp)
+                                        : PcProtoMatch{ 0, nullptr, nullptr };
+                protoRow->setVisible(pm.id > 0);
+                if (pm.id > 0) {
+                    bProto->setText(QString::fromUtf8(pm.button));
+                    bProto->setEnabled(m_enableDeepInspection);
+                    protoHint->setText(m_enableDeepInspection
+                        ? QString("%1 analysis for port %2").arg(QString::fromUtf8(pm.label)).arg(m_rowData[r].port)
+                        : QString("%1 analysis is disabled in Settings (Deep Inspection)").arg(QString::fromUtf8(pm.label)));
+                    bProto->setToolTip(QString("Open the %1 protocol information for port %2")
+                                           .arg(QString::fromUtf8(pm.label)).arg(m_rowData[r].port));
+                }
             };
             connect(m_table, &QTableWidget::itemSelectionChanged, this, syncButtons);
             syncButtons();
@@ -9674,6 +9736,32 @@ ConnectionPopup::ConnectionPopup(comm_pair_t *pair, comm_pair_t *reversePair, gb
                 showTcpStatInfoForRow(curRow());
             });
             connect(bCompare, &QPushButton::clicked, this, [this, curRow]() { showCompareForRow(curRow()); });
+            connect(bProto, &QPushButton::clicked, this, [this, curRow]() {
+                const int row = curRow();
+                if (row < 0 || row >= m_rowData.size()) return;
+                const PcProtoMatch pm = pcProtoForPort(m_rowData[row].port, m_rowData[row].isTcp, m_rowData[row].isUdp);
+                switch (pm.id) {
+                    case  1: showTlsInfoForRow(row);      break;
+                    case  2: showHttpInfoForRow(row);     break;
+                    case  3: showSmbInfoForRow(row);      break;
+                    case  4: showKerberosInfoForRow(row); break;
+                    case  5: showEmailInfoForRow(row);    break;
+                    case  6: showSqlInfoForRow(row);      break;
+                    case  7: showVoipInfoForRow(row);     break;
+                    case  8: showDhcpInfoForRow(row);     break;
+                    case  9: showDnsInfoForRow(row);      break;
+                    case 10: showLdapInfoForRow(row);     break;
+                    case 11: showSnmpInfoForRow(row);     break;
+                    case 12: showSyslogInfoForRow(row);   break;
+                    case 13: showSshInfoForRow(row);      break;
+                    case 14: showFtpInfoForRow(row);      break;
+                    case 15: showTelnetInfoForRow(row);   break;
+                    case 16: showNbnsInfoForRow(row);     break;
+                    case 17: showNbdgmInfoForRow(row);    break;
+                    case 18: showNbssInfoForRow(row);     break;
+                    default: break;
+                }
+            });
         }
 
         resize(430, 520);
@@ -11557,7 +11645,8 @@ GPtrArray *ConnectionPopup::loadFlowsForRow(int row, bool payload)
     if (!cf) return nullptr;
     QApplication::setOverrideCursor(Qt::WaitCursor);
     GPtrArray *flows = packet_analyzer_extract_tcp_flows(cf, m_pair->src_addr, m_pair->dst_addr, rd.port,
-                                                         m_pair->is_mac ? TRUE : FALSE, 300, payload ? TRUE : FALSE);
+                                                         m_pair->is_mac ? TRUE : FALSE, 300, payload ? TRUE : FALSE,
+                                                         m_pair->frame_nums, m_reversePair ? m_reversePair->frame_nums : NULL);
     QApplication::restoreOverrideCursor();
     if (!flows) {
         QMessageBox::information(window(), "TCP", "No TCP segments for this port were found in the loaded capture.");
@@ -11883,7 +11972,8 @@ static PcSideMetrics pcComputeSide(capture_file *cf, comm_pair_t *a, comm_pair_t
     PcSideMetrics m;
     if (!cf || !a) return m;
     GPtrArray *flows = packet_analyzer_extract_tcp_flows(cf, a->src_addr, a->dst_addr, port,
-                                                         a->is_mac ? TRUE : FALSE, 500, FALSE);
+                                                         a->is_mac ? TRUE : FALSE, 500, FALSE,
+                                                         a->frame_nums, b ? b->frame_nums : NULL);
     if (flows) {
         m.ok = true; m.conns = flows->len;
         QVector<double> rtts, gaps; double tmin = 1e18, tmax = 0, hs = -1; quint64 dataBytes = 0;
@@ -12029,16 +12119,22 @@ void ConnectionPopup::showCompareForRow(int row)
     auto fmtN  = [](double v) { return v < 0 ? QString("—") : QLocale().toString((qulonglong)v); };
     auto fmtS  = [](double v) { return v < 0 ? QString("—") : QString::number(v, 'f', 3) + " s"; };
 
-    /* Cache of side A so Swap/port changes don't redo more than needed */
+    /* Side metrics per (conversation, port): A is computed once, toggles cost nothing */
+    auto sideCache = std::make_shared<QHash<QString, PcSideMetrics>>();
     auto refresh = [=]() {
         const int bi = bConv->currentIndex();
         if (bi < 0 || bPort->currentIndex() < 0) return;
         const quint16 bP = (quint16)bPort->currentData().toUInt();
         comm_pair_t *bp = choices[bi].a, *brev = choices[bi].b;
-        QApplication::setOverrideCursor(Qt::WaitCursor);
-        PcSideMetrics A = pcComputeSide(cf, aPair, aRev, aPort);
-        PcSideMetrics B = pcComputeSide(cf, bp, brev, bP);
-        QApplication::restoreOverrideCursor();
+        auto keyOf = [](comm_pair_t *p, quint16 port) { return QString::number((quintptr)p, 16) + ":" + QString::number(port); };
+        const QString ka = keyOf(aPair, aPort), kb = keyOf(bp, bP);
+        if (!sideCache->contains(ka) || !sideCache->contains(kb)) {
+            QApplication::setOverrideCursor(Qt::WaitCursor);
+            if (!sideCache->contains(ka)) sideCache->insert(ka, pcComputeSide(cf, aPair, aRev, aPort));
+            if (!sideCache->contains(kb)) sideCache->insert(kb, pcComputeSide(cf, bp, brev, bP));
+            QApplication::restoreOverrideCursor();
+        }
+        const PcSideMetrics A = sideCache->value(ka), B = sideCache->value(kb);
 
         struct Row { QString name; QString a, b; double na, nb; int better; };   /* better: -1 lower wins, +1 higher wins, 0 neutral */
         QList<Row> rows;
@@ -18135,7 +18231,8 @@ void ConnectionPopup::showTcpStatInfoForRow(int row)
     if (!ti) {
         ti = packet_analyzer_extract_tcp_stat_info(
             cf, m_pair->src_addr, m_pair->dst_addr, rd.port,
-            looksLikeMAC ? TRUE : FALSE);
+            looksLikeMAC ? TRUE : FALSE,
+            m_pair->frame_nums, m_reversePair ? m_reversePair->frame_nums : NULL);
         if (ti) s_analysisCache.tcpStat.insert(tcacheKey, ti);
     }
 
@@ -18324,7 +18421,8 @@ void ConnectionPopup::showUdpStatInfoForRow(int row)
     if (!ui) {
         ui = packet_analyzer_extract_udp_stat_info(
             cf, m_pair->src_addr, m_pair->dst_addr, rd.port,
-            looksLikeMAC ? TRUE : FALSE);
+            looksLikeMAC ? TRUE : FALSE,
+            m_pair->frame_nums, m_reversePair ? m_reversePair->frame_nums : NULL);
         if (ui) s_analysisCache.udpStat.insert(ucacheKey, ui);
     }
 
