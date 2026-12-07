@@ -6,7 +6,7 @@ PacketCircle offers eight graph layout algorithms for the Graph View. Each arran
 
 ## Node and Edge fundamentals
 
-Every host in the capture becomes a **node**. Its size scales logarithmically with total traffic volume (bytes or packets). Every conversation between two hosts becomes an **edge**, whose thickness and colour encode the selected edge metric (protocol, TCP health, anomaly score, response time, throughput, or risk).
+Every host in the capture becomes a **node**. Its size scales logarithmically with total traffic volume (bytes or packets). Every conversation between two hosts becomes an **edge**, whose thickness and colour encode the selected edge metric (protocol, TCP Quality, Expert Info, anomaly score, response time, throughput, TCP window, or risk).
 
 **Node colour** is set independently of layout via the Node Colour selector (Service, Role, Protocol, Function). Some layouts adapt their grouping logic to the active node colour mode — see Cluster below.
 

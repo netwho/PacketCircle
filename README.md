@@ -7,7 +7,7 @@
 [![Version](https://img.shields.io/badge/version-0.6.1-blue.svg)](CHANGELOG.md)
 [![Status](https://img.shields.io/badge/status-public%20beta-orange.svg)](CHANGELOG.md)
 [![License: GPL v2](https://img.shields.io/badge/License-GPL%20v2-blue.svg)](LICENSE)
-[![Wireshark](https://img.shields.io/badge/Wireshark-4.0.x%20%7C%204.2.x%20%7C%204.4.x%20%7C%204.6.x-1679A7.svg)](https://www.wireshark.org/)
+[![Wireshark](https://img.shields.io/badge/Wireshark-4.0.x%20%7C%204.2.x%20%7C%204.4.x%20%7C%204.6.x%20%7C%205.0.x-1679A7.svg)](https://www.wireshark.org/)
 [![C++/Qt6](https://img.shields.io/badge/C%2B%2B%2FQt6-Native-41CD52.svg)](https://www.qt.io/)
 [![macOS](https://img.shields.io/badge/macOS-Universal%20Binary-000000.svg?logo=apple)](installer/macos-universal/)
 [![Linux](https://img.shields.io/badge/Linux-x86__64-FCC624.svg?logo=linux&logoColor=black)](installer/linux-x86_64/)
@@ -37,7 +37,7 @@
 
 ![PacketCircle Main View](screenshots/packetcircle-main.png)
 
-*Hosts as nodes on a circle, connections as arcs — colored by protocol, weighted by traffic volume.*
+*Hosts as nodes on a circle, connections as arcs — colored by protocol, weighted by traffic volume. The conversation list sits on the left.*
 
 **See who is talking to whom, using which protocol, and how much** — instantly, from any PCAP or live capture.
 
@@ -45,13 +45,16 @@
 |---|---|
 | **Circle visualization** | Hosts as nodes, connections as arcs — colored by protocol, sized by volume |
 | **Graph view** | Interactive node-link topology diagram with 8 layouts, TCP Quality / Expert Info / Anomaly Score / High Risk edge coloring, node color modes, and score breakdowns — on by default (beta), the installer can leave it off |
-| **20+ protocol info dialogs** | Right-click any connection: TLS certs, HTTP headers, FTP credentials, DNS answers, SSH key exchange, Kerberos tickets, and more |
+| **Connection panel** | Click a line: per-port breakdown, TCP Quality grade and Expert Info counts in a panel docked beside the circle, with Filter, Follow TCP, TCP Details, TCP Stats (RTT / throughput / sequence charts) and Compare |
+| **TCP Quality & Expert Info** | 0–100 score per TCP connection from Wireshark's TCP analysis (resets, retransmissions, zero window, handshake time), plus Wireshark's Expert Info per connection |
+| **Compare conversations** | Set a slow or failing conversation against a good one from the same capture — better / worse verdict per value |
+| **20+ protocol info dialogs** | One click on the protocol button (or right-click a port): TLS certs, HTTP headers, FTP credentials, DNS answers, SSH key exchange, Kerberos tickets, and more |
 | **Wi-Fi monitoring mode** | Visualize 802.11 captures with RSSI signal-quality color coding |
 | **Smart search** | Search by IP, CIDR, port (`TCP 443`), protocol keyword (`TLS`, `SSH`, `SNMP`, …), or any Wireshark display filter |
 | **Wireshark integration** | Apply display filters, follow TCP streams, open throughput/RTT graphs — all from within PacketCircle |
 | **ntopng & Malcolm/Arkime** | One-click send to ntopng or upload PCAP to Malcolm/Arkime with automatic Arkime session filter |
 | **3-page PDF reports** | Cover page with metadata, visualization + pair list, and plain-language explanation page |
-| **Cross-platform** | macOS Universal Binary (Intel + Apple Silicon), Linux x86_64, Windows x86_64 |
+| **Cross-platform** | macOS Universal Binary (Intel + Apple Silicon), Linux x86_64, Windows x86_64 — Wireshark 4.x and 5.0 |
 
 ---
 
@@ -65,9 +68,9 @@
 
 ### Protocol Information Dialogs
 
-![Protocol Details](screenshots/PacketCircelProtDetails.png)
+![HTTP Information](screenshots/packetcircle-http-info.png)
 
-*Right-click any connection line: HTTP, TLS/SSL, SMB, Kerberos, Email, SQL, VoIP — and 13 more protocols.*
+*The HTTP analysis for one connection: user agents, servers, status codes, content types and every request. Open it with the protocol button in the connection panel — HTTP, TLS/SSL, SMB, Kerberos, Email, SQL, VoIP and 13 more protocols have one.*
 
 ### Wi-Fi Monitoring Mode
 
@@ -75,15 +78,15 @@
 
 *802.11 captures: RSSI-based color coding (green = excellent, red = poor). Click any node for signal stats, frame breakdown, and management events.*
 
-### Connection Popup & Context Menu
+### Connection Panel
 
-![Connection Popup](screenshots/packetcircle-connection-popup.png)
+![Connection Panel](screenshots/packetcircle-connection-panel.png)
 
-*Click a line to see per-port details. Right-click to filter, follow a TCP stream, or open protocol info.*
+*Click a line to open the connection panel at the right edge of the circle: packets and bytes per direction, TCP Quality grade, Expert Info counts and the per-port breakdown. Below it: the protocol button (here **SMTP**), Filter, Follow TCP, TCP Details, TCP Stats and Compare; **Score** in the header explains the grade. Right-click a port row for every protocol dialog that applies.*
 
 ---
 
-> **Experimental Feature — v0.6.1:** The Graph View showcases an interactive layout engine first introduced in v0.5.2 and refined since. This feature is experimental; behaviour and UI may change in future releases.
+> **Beta — v0.6.1:** The Graph View, first introduced in v0.5.2, is installed by default. It is still in beta; behaviour and UI may change in future releases.
 
 ### Graph View — Star Layout with TCP Window Analysis
 
@@ -113,7 +116,8 @@ Each host becomes a hexagonal node sized by traffic volume. Connections are edge
 
 | Edge Color Mode | What it shows |
 |---|---|
-| **TCP Health** | Green = healthy connection · Red = broken/refused/tiny-packet flood |
+| **TCP Quality** | 0–100 score from Wireshark's TCP analysis · Green = excellent (80+) → Red = poor (<40) · Grey = not TCP |
+| **Expert Info** | Worst Wireshark Expert Info severity · Red = error · Orange = warning · Yellow = note · Green = none |
 | **Anomaly Score** | Green = normal · Red = port scan, flood, or exfiltration pattern |
 | **Response Time** | Green < 5 ms · Yellow 5–50 ms · Orange 200–500 ms · Red > 500 ms |
 | **Throughput** | Blue < 10 KB/s → Red > 10 MB/s |
@@ -125,11 +129,11 @@ Node color modes include **Role** (Internal/External/Broadcast), **Service/Port*
 
 **8 layout algorithms:** Force-directed · Star · Circular · Grid · Cluster · Concentric · Hierarchical · Radial — each optimized for a different analysis task. See [graph-layout.md](graph-layout.md) for details.
 
-**Clicking an edge** in TCP Health or Anomaly Score mode opens a Score Breakdown showing every signal that contributed to the rating. For TCP connections, TCP Window statistics (min/max/avg window size, zero-window events) are also shown.
+**Clicking an edge** opens the connection panel, as in the Circle view. Its **Score** button lists every TCP Quality penalty, the TCP analysis counters, the Expert Info messages and the Anomaly Score signals. For TCP connections, TCP Window statistics (min/max/avg window size, zero-window events) are also shown. See [graph-scores.md](graph-scores.md).
 
 ### Graph View in Wi-Fi Monitoring Mode
 
-In Wi-Fi monitor-mode captures (802.11 / radiotap), application-layer protocol data is not available — all traffic appears at the MAC layer. The Graph view adapts: edge colors reflect **RSSI signal quality** (green = excellent ≥ −55 dBm → red = poor < −75 dBm) and TCP Health / Anomaly Score modes are not applicable.
+In Wi-Fi monitor-mode captures (802.11 / radiotap), application-layer protocol data is not available — all traffic appears at the MAC layer. The Graph view adapts: edge colors reflect **RSSI signal quality** (green = excellent ≥ −55 dBm → red = poor < −75 dBm) and TCP Quality / Expert Info / Anomaly Score modes are not applicable.
 
 The **Cluster layout** remains fully useful in Wi-Fi mode — it groups nodes by their 802.11 role rather than subnet:
 
@@ -221,7 +225,7 @@ All installers offer two **versions** and two **feature sets**:
 | **[QUICKSTART.md](QUICKSTART.md)** | First-use walkthrough — up and running in 5 minutes |
 | **[TROUBLESHOOTING.md](TROUBLESHOOTING.md)** | Common errors, platform-specific fixes, diagnostic tools |
 | **[PROTOCOL-INFO.md](PROTOCOL-INFO.md)** | All 20+ protocol info dialogs — fields extracted, trigger ports |
-| **[graph-scores.md](graph-scores.md)** | Graph view scoring algorithms — TCP Health, Anomaly Score, TCP Window, High Risk |
+| **[graph-scores.md](graph-scores.md)** | Graph view scoring — TCP Quality, Expert Info, Anomaly Score, TCP Window, High Risk |
 | **[graph-layout.md](graph-layout.md)** | All 8 graph layout algorithms — how each works and when to use it |
 | **[CHANGELOG.md](CHANGELOG.md)** | Full version history |
 

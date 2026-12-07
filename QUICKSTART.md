@@ -43,6 +43,7 @@ Go to **Tools → PacketCircle**. The PacketCircle window opens alongside Wiresh
 - **Arc color** = highest-priority protocol observed on that connection
 - **Arc thickness** = traffic volume (packets or bytes, your choice)
 - **Dotted alternating-color arc** = connection uses both TCP and UDP
+- **Conversation list** on the left = every pair; hover a row to highlight its line on the circle
 
 ---
 
@@ -51,12 +52,14 @@ Go to **Tools → PacketCircle**. The PacketCircle window opens alongside Wiresh
 | Action | Result |
 |---|---|
 | **Hover** over a node | See IP, packet counts, destination ports, and service names |
-| **Click an arc** in the circle | Open the Connection Details popup with per-port breakdown |
-| **Right-click** a row in Connection Details | Apply display filter · Follow TCP stream · Open protocol info dialog |
+| **Click an arc** in the circle | Open the connection panel at the right edge: per-port breakdown, TCP Quality grade, Expert Info counts (✕ or Esc closes it) |
+| **Panel buttons** | **Filter** · **Follow TCP** · **TCP Details** · **TCP Stats** (RTT / throughput / sequence charts) · **Compare** with another conversation · the **protocol button** (e.g. HTTP, TLS, DNS) · **Score** |
+| **Right-click** a port row in the panel | Apply display filter · Follow TCP stream · TCP Stats · Open protocol info dialog |
 | **Check/uncheck** pairs in the list | Select which pairs are shown on the circle |
+| **Select** rows in the list (Ctrl/Cmd/Shift-click) | Selected pairs turn orange on the circle |
 | **Click "Filter"** | Apply a Wireshark display filter for the selected pairs |
 | **Click "Clear Filter"** | Remove the display filter |
-| **Click "PDF"** | Export a one-page report |
+| **Click "PDF"** | Export a 3-page report (cover, view + pair list, explanation) |
 
 ---
 
@@ -78,7 +81,7 @@ Go to **Tools → PacketCircle**. The PacketCircle window opens alongside Wiresh
 Switch to **Graph** view for a topology-based perspective:
 
 - **Layout** — choose from 8 arrangements: Force-directed (organic clusters), Star (busiest host at centre), Circular, Grid, Cluster (by subnet), Concentric (most-connected inner), Hierarchical (External→Gateway→Server→Client), Radial
-- **Edge color** — switch to TCP Health, Anomaly Score, Response Time, or Throughput to spot problems at a glance
+- **Edge color** — switch to TCP Quality, Expert Info, Anomaly Score, Response Time, Throughput, TCP Window or High Risk to spot problems at a glance
 - **Node color** — Service/Port (what each host does), Role (internal/external), or Protocol
 - **Legend click** — click any legend row to highlight only connections carrying that service or protocol
 - **Right-click the pair list** — Select All / Select None / Invert Selection / Select Search Results
@@ -88,12 +91,13 @@ Switch to **Graph** view for a topology-based perspective:
 ## Tips
 
 - **Search by protocol**: Type `TLS`, `SSH`, `SMB`, `FTP`, `SNMP`, `Telnet`, `NBNS`, `VoIP`, or any other protocol keyword to highlight all matching pairs instantly.
-- **Deep protocol inspection**: Right-click any connection → protocol info dialog. FTP shows credentials. TLS shows certificates. DNS shows resolved names. 20+ protocols supported.
+- **Deep protocol inspection**: Click a connection, then the protocol button in the panel (or right-click a port row) → protocol info dialog. FTP shows credentials. TLS shows certificates. DNS shows resolved names. 20+ protocols supported.
 - **Isolate a conversation**: Right-click the pair list → Select None, check the pair you want, click Filter — Wireshark zooms in on that conversation.
 - **Bidirectional filtering**: Click the ↔ arrow on a pair row to cycle to → (A→B only) or ← (B→A only) before applying the filter.
 - **Wi-Fi captures**: If your capture is from a wireless monitor interface, the circle color-codes connections by RSSI signal quality.
-- **PDF report**: Click **PDF** at any time — circle, pair table, and capture summary in one page.
-- **Graph view**: Switch to Graph → Hierarchical to instantly see if any client is bypassing gateways. Use Anomaly Score edge coloring to find port scans and exfiltration at a glance.
+- **PDF report**: Click **PDF** at any time — a cover page, the current view with the pair list, and a plain-language explanation page. Set the cover fields in **Settings → Configure Reports…**.
+- **Graph view**: Switch to Graph → Hierarchical to instantly see if any client is bypassing gateways. Use Anomaly Score edge coloring to find port scans and exfiltration at a glance, or TCP Quality to find struggling TCP connections.
+- **Why is it slow?**: Open a connection, click **Score** to see which penalties lowered its TCP Quality, then **Compare** it with a healthy conversation to the same server.
 - **Select pairs**: Right-click the pair list to Select All, Select None, or Invert Selection — then click Filter to apply a Wireshark display filter for exactly those conversations.
 
 ---

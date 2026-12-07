@@ -1,50 +1,56 @@
 # Graph View — Scoring Algorithms
 
-This document explains how PacketCircle computes the **TCP Health** and **Anomaly Score**
-for each edge in the Graph view.
+This document explains how PacketCircle computes the **TCP Quality** score, the **Expert Info**
+severity and the **Anomaly Score** used to colour edges in the Graph view. TCP Quality and Expert
+Info are also shown in the connection panel and the Score dialog in every view (Circle, Table, Graph).
 
-> Scores are computed entirely from aggregate statistics stored per communication pair
-> (byte count, packet count, destination port table, protocol identity, frame timestamps).
-> Per-packet TCP flag counts (SYN, RST, FIN) are **not** accessible at this level.
-> For flag-level analysis, click any edge → Connection Details → Transport Details.
+> TCP Quality and Expert Info come from Wireshark's own TCP analysis and Expert Info, collected
+> during PacketCircle's main analysis pass. The Anomaly Score is computed from aggregate statistics
+> per communication pair (byte count, packet count, destination port table, protocol identity,
+> frame timestamps).
 
 ---
 
-## TCP Health Score
+## TCP Quality Score
 
-**Range:** 0% (very unhealthy) … 100% (healthy)  
-**Baseline:** 50%  
-**Color map:** Green ≥75% · Yellow 50–74% · Orange 28–49% · Red <28%
+*(v0.6.0 — replaces the earlier heuristic "TCP Health" score)*
 
-The score starts at 50% and is adjusted up or down by each of the following signals.
-Only TCP pairs are scored; non-TCP pairs return a neutral 50%.
+**Range:** 0 (poor) … 100 (excellent), per connection, both directions
+**Grades / colour map:** Green = Excellent 80+ · Yellow-green = Good 60–79 · Orange = Fair 40–59 · Red = Poor <40 · Grey = not TCP
 
-### Positive signals (connection looks healthy)
+The score starts at 100 and subtracts a penalty for each problem Wireshark's TCP analysis found:
 
-| Signal | Condition | Change |
-|--------|-----------|--------|
-| Large payload | Avg packet size > **800 B** | +25% |
-| Moderate payload | Avg packet size > **300 B** | +15% |
-| Small payload | Avg packet size > **100 B** | +5% |
-| Identified protocol | Top protocol is not raw "TCP" (e.g. HTTPS, SSH) | +15% |
-| Sustained connection | Packet count > **50** | +10% |
+| Problem | Penalty |
+|--------|---------|
+| Abrupt reset (RST that ends a running connection) | −40 |
+| Endpoint retransmission rate | −2.5 per 1 % of segments, max −40 |
+| Zero-window events | −4 each, max −25 |
+| Slow handshake (SYN → SYN/ACK) | > 100 ms −5 · > 200 ms −15 · > 500 ms −30 |
 
-### Negative signals (connection looks unhealthy)
+### What is not penalised
 
-| Signal | Condition | Change |
-|--------|-----------|--------|
-| Tiny packets | Avg packet size < **80 B** — likely SYN/RST control only | −30% |
-| No app protocol | Top protocol is raw "TCP" — handshake may have failed | −15% |
-| Very few packets | Packet count < **4** — refused or half-open | −20% |
-| Few packets | Packet count < **10** — brief or incomplete | −10% |
-| High port diversity | Destination ports > **5** — unusual for a TCP session | −25% |
-| Elevated port diversity | Destination ports > **2** — slightly unusual | −10% |
+- **Capture duplicates** — same SEQ *and* same IP ID: the packet was captured twice (SPAN/tap
+  artefact), not resent by the endpoint.
+- **Spurious retransmissions** and gap-filling segments that Wireshark labels "retransmission"
+  are shown in the Score dialog but not penalised.
+- **Web teardown** — an HTTP(S) server resetting the connection after sending its response.
+- RST/SYN segments with window 0 are not counted as zero-window stalls.
 
-### Notes
+Resets are classified as **refused**, **abrupt** or **web teardown**; unanswered SYNs and
+unexpected FINs are counted and listed in the Score dialog.
 
-- When both directions of a pair are available, the **lower** (worse) health score is used.
-- Thresholds marked in **bold** are the defaults and can be adjusted in
-  Settings → Graph Thresholds.
+---
+
+## Expert Info
+
+Wireshark Expert Info items (error / warning / note / chat) are collected per connection from the
+packet tree. In **Expert Info** edge mode the edge takes the colour of the worst severity found:
+
+**Red** = error · **Orange** = warning · **Yellow** = note · **Green** = none
+
+Hovering an edge lists the most frequent messages. The Score dialog lists all of them by severity
+and count, explains common ones, and has a link that applies a display filter for the connection's
+expert packets.
 
 ---
 
@@ -147,16 +153,20 @@ Hovering an edge in High Risk mode shows a tooltip listing each detected risk si
 
 ## Score Breakdown in the UI
 
-In **TCP Health** or **Anomaly Score** edge color mode, click any edge to open the
-Connection Details popup. A **Score** button appears in the popup header.
-Click it to see a table listing every signal that fired, the direction of its effect,
-and the exact percentage contribution.
+Click any connection — an arc in the Circle view, a row in the Table view or an edge in the
+Graph view — to open the connection panel. Its **Score** button opens the Score dialog with:
+
+- the TCP Quality score, every penalty that applied and how it is calculated;
+- the TCP analysis counters (Wireshark-flagged vs. endpoint retransmissions, capture duplicates,
+  lost segments, duplicate ACKs, resets by type, unanswered SYNs);
+- the Wireshark Expert Info found on the connection, with a filter button for those packets;
+- the Anomaly Score breakdown: every signal that fired and its contribution.
 
 For TCP connections the breakdown also shows **TCP Window statistics**: minimum, maximum,
 and average receiver window size (bytes), the number of zero-window events observed,
 and the maximum zero-window stall duration (ms). These values are the same ones used to
 color the edge in **TCP Window** mode and help diagnose receiver-side bottlenecks alongside
-the health score signals.
+the TCP Quality score.
 
 ---
 

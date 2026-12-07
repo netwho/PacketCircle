@@ -16,7 +16,39 @@ Hosts appear as labeled nodes arranged around a circle. Each connection arc betw
 - **Thickness** — proportional to traffic volume (packets or bytes, user-selectable)
 - **Dotted / multicolor line** — connection uses both TCP *and* UDP; alternating colors make mixed-protocol pairs instantly visible
 
+**Layout (v0.6.1):** the conversation list sits on the **left** of the circle (drag the splitter to resize; the position is saved). Hovering a row highlights that pair's line on the circle. The list supports multi-select — selected pairs are drawn in orange — and the selection is what **Filter** applies to Wireshark.
+
 **Use case:** Quickly spot which hosts generate the most traffic, which are talking to unexpected destinations, and which protocols dominate a capture.
+
+### Connection Panel
+
+Click a line in the Circle view (or a connection in the Table or Graph view) to open the connection panel, docked at the right edge of the view. It stays open until you close it with **✕** or **Esc**, or open another connection.
+
+The panel shows the per-port breakdown, the **TCP Quality** score and grade, Wireshark **Expert Info** counts and a per-direction summary. Its buttons:
+
+| Button | What it does |
+|---|---|
+| **Filter** | Apply a Wireshark display filter for this connection |
+| **Follow TCP** | Wireshark's Follow TCP Stream dialog, reassembled by Wireshark |
+| **TCP Details** | Transport details: flags, window sizes, MSS, SACK / timestamps / window scale, RTT, retransmissions |
+| **TCP Stats** | RTT, throughput and sequence-number charts with percentiles |
+| **Compare** | Compare this conversation (A, reference) with another one in the same capture (B, suspect): side-by-side values with better / worse verdicts, a *Show differences only* switch and a summary |
+| **Protocol button** | Named after the protocol detected on the selected port (HTTP, FTP, DNS, TLS, SSH, SMB, …) and opens that protocol's analysis dialog; shown only when PacketCircle has an analysis for it |
+| **Score** | The Score dialog: TCP Quality with every penalty, TCP analysis counters, Expert Info messages with a filter button, and the Anomaly Score breakdown |
+
+Right-click a port row in the panel for the same actions plus every protocol info dialog that applies (see [Protocol Information Dialogs](#protocol-information-dialogs)).
+
+These dialogs open quickly: the main analysis pass records each conversation's frames, so a dialog dissects only that conversation instead of the whole capture (ARP and DHCP still scan the capture).
+
+**Use case:** Go from "this line looks odd" to the TCP behaviour, the expert warnings and the decoded protocol of one conversation without leaving PacketCircle. Use **Compare** to set a slow or failing conversation against a good one.
+
+### TCP Quality & Expert Info
+
+Every TCP connection gets a **TCP Quality** score from 0 to 100, computed from Wireshark's TCP analysis: abrupt resets, endpoint retransmission rate, zero-window events and handshake time lower it. Grades: **Excellent** 80+, **Good** 60+, **Fair** 40+, **Poor** below 40. Capture duplicates (SPAN/tap artefacts), spurious retransmissions and normal web teardown resets are recognised and not penalised.
+
+Wireshark **Expert Info** items (error / warning / note / chat) are collected per connection and shown in the connection panel, the Score dialog and as a Graph edge colour.
+
+See **[graph-scores.md](graph-scores.md)** for the exact penalties.
 
 ### Graph View
 
@@ -47,7 +79,8 @@ An interactive node-link diagram where each host is a hexagonal node and each co
 | Edge Mode | Color scale | Best for |
 |---|---|---|
 | **Protocol** | Application protocol palette (same as Circle View) | Protocol overview — consistent with Circle View |
-| **TCP Health** | Green ≥75% · Yellow 50–74% · Orange 28–49% · Red <28% | Finding broken, refused, or half-open TCP connections |
+| **TCP Quality** | Green = excellent (80+) · Yellow-green = good (60–79) · Orange = fair (40–59) · Red = poor (<40) · Grey = not TCP | Finding resets, retransmissions, zero-window stalls and slow handshakes |
+| **Expert Info** | Red = error · Orange = warning · Yellow = note · Green = none | Seeing where Wireshark itself flagged problems — hover an edge for the top messages |
 | **Anomaly Score** | Green ≤12% · Yellow 13–30% · Orange 31–55% · Red >55% | Detecting port scans, floods, exfiltration, legacy insecure protocols |
 | **Response Time** | Green <5 ms · Yellow-green 5–50 ms · Yellow 50–200 ms · Orange 200–500 ms · Red >500 ms | Identifying slow servers or high-latency paths |
 | **Throughput** | Blue <10 KB/s · Green 10–100 KB/s · Yellow 100 KB–1 MB/s · Orange 1–10 MB/s · Red >10 MB/s | Spotting bulk transfers or bandwidth hogs |
@@ -92,7 +125,7 @@ Choose a layout from the **Layout** dropdown. Click **↺ Re-layout** to re-run 
 #### Interaction
 
 - **Hover an edge** — highlights the corresponding pair row in the pair list
-- **Click an edge** — opens the Connection Details popup (same as Circle View)
+- **Click an edge** — opens the connection panel (same as Circle View)
 - **Click a node** — selects all pairs involving that host
 - **Search** — same search bar as Circle View; matching nodes get a gold highlight ring in the graph
 
@@ -127,7 +160,7 @@ Mixed TCP+UDP connections show as dotted alternating-color lines.
 
 ## Protocol Information Dialogs
 
-Right-click any connection in the **Connection Details** popup to access deep protocol inspection. PacketCircle reads data directly from Wireshark's dissection engine — no third-party parsers, no re-parsing. All results are filtered to the selected pair only.
+Open a protocol analysis with the **protocol button** in the connection panel, or right-click a port row in the panel for every dialog that applies. PacketCircle reads data directly from Wireshark's dissection engine — no third-party parsers, no re-parsing. All results are filtered to the selected pair only.
 
 See **[PROTOCOL-INFO.md](PROTOCOL-INFO.md)** for the complete reference (trigger ports, exact fields extracted).
 
@@ -231,7 +264,9 @@ Toggle protocol categories in the legend to show/hide pairs of that type. Toggli
 
 ### TCP Stream Analysis
 
-Right-click any TCP connection row → **Follow TCP Stream**, **TCP Throughput Graph**, or **TCP Round-Trip Time Graph** to launch Wireshark's built-in analysis tools from within PacketCircle.
+Use the **Follow TCP**, **TCP Details** and **TCP Stats** buttons in the connection panel, or right-click a TCP port row in the panel → **Follow TCP Stream**, **TCP Stats & Charts…**, **TCP Transport Details…**. In the Table view, right-click a row for **Follow TCP Stream**, **TCP Throughput Graph** and **TCP Round-Trip Time Graph** (Wireshark's built-in graphs).
+
+Round-trip times come from Wireshark's `tcp.analysis.ack_rtt` and cover all TCP traffic between the two hosts.
 
 ---
 
@@ -288,7 +323,7 @@ Paper size (A4 or Legal, landscape) and all cover page fields are configured in 
 |---|---|
 | **Top 10 / 25 / 50** | Limit visible conversations by volume |
 | **Packets / Bytes** | Metric used for line thickness |
-| **Circle / Table** | Toggle visualization vs. tabular view |
+| **Circle / Table / Graph** | Switch between the circle, the flat table and the topology graph |
 | **MAC / IP** | Switch between Layer-2 and Layer-3 pair mode |
 | **Select All / None** | Bulk pair selection |
 | **Select Results** | Select only the pairs matching the current search |
@@ -296,7 +331,7 @@ Paper size (A4 or Legal, landscape) and all cover page fields are configured in 
 | **Clear Filter** | Remove display filter and show all traffic |
 | **PDF** | Export 3-page PDF report (cover, visualization + pair list, explanation) |
 | **Line Thickness** | Toggle proportional line weight on/off |
-| **Edge** (Graph) | Select edge color encoding: Protocol / TCP Health / Anomaly Score / Response Time / Throughput / TCP Window / High Risk |
+| **Edge** (Graph) | Select edge color encoding: Protocol / TCP Window / TCP Quality / Response Time / Throughput / Anomaly Score / High Risk / Expert Info |
 | **Node** (Graph) | Select node color encoding: Service/Port / Role (Int/Ext) / Protocol / Function |
 | **Layout** (Graph) | Select graph layout: Force-directed / Star / Circular / Grid / Cluster / Concentric / Hierarchical / Radial |
 | **↺ Re-layout** (Graph) | Re-run the selected layout from scratch |
@@ -306,6 +341,7 @@ Paper size (A4 or Legal, landscape) and all cover page fields are configured in 
 | **Protocol checkboxes** | Show/hide pairs by protocol category |
 | **Directional arrow** | Click pair row to cycle → ↔ ← filter direction |
 | **Search bar** | IP / CIDR / port / keyword / Wireshark filter fallback |
+| **Connection panel** | Filter / Follow TCP / TCP Details / TCP Stats / Compare / protocol button / Score — see [Connection Panel](#connection-panel) |
 
 ---
 
@@ -320,5 +356,5 @@ User preferences are saved to `~/.PacketCircle/settings.ini` (Linux/macOS) or th
 ---
 
 *→ See [PROTOCOL-INFO.md](PROTOCOL-INFO.md) for the full protocol info dialog reference*
-*→ See [graph-scores.md](graph-scores.md) for the TCP Health and Anomaly Score algorithm details*
+*→ See [graph-scores.md](graph-scores.md) for the TCP Quality, Expert Info and Anomaly Score details*
 *→ See [TROUBLESHOOTING.md](TROUBLESHOOTING.md) if something isn't working*
