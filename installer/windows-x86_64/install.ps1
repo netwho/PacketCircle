@@ -16,8 +16,10 @@
 #   System:   C:\Program Files\Wireshark\plugins\<ver>\{epan,ui}\   (needs admin)
 #
 # Binaries per release folder (v.X.Y.Z\):
-#   packetcircle.dll        Wireshark 4.6.x
+#   packetcircle-ws46.dll   Wireshark 4.6.x (from v.0.6.1 on)
 #   packetcircle-ws50.dll   Wireshark 5.0.x (from v.0.6.1 on)
+#   packetcircle.dll        Wireshark 4.x   (releases before v.0.6.1)
+# Whatever the source name, the plugin is installed as packetcircle.dll.
 #
 # Usage:  install.bat   (or: powershell -ExecutionPolicy Bypass -File install.ps1)
 #   -WiresharkVersion 5.0.0 / -WiresharkDir <folder> override the detection.
@@ -97,8 +99,14 @@ $WsMajor = [int]$Matches[1]; $WsMinor = [int]$Matches[2]
 Write-Host "[OK] Wireshark $WsVersion" -ForegroundColor Green -NoNewline
 if ($WiresharkPath) { Write-Host "  ($WiresharkPath)" } else { Write-Host "" }
 
-if ($WsMajor -ge 5) { $PluginType = "ui";   $SourceBinary = "packetcircle-ws50.dll" }
-else                { $PluginType = "epan"; $SourceBinary = "packetcircle.dll" }
+if ($WsMajor -ge 5) { $PluginType = "ui";   $SourceCandidates = @("packetcircle-ws50.dll") }
+else                { $PluginType = "epan"; $SourceCandidates = @("packetcircle-ws46.dll", "packetcircle.dll") }
+$SourceBinary = $SourceCandidates[0]
+# Name of the binary for this Wireshark in release folder v.<ver>, or $null if it has none.
+function Get-SourceBinary($ver) {
+    foreach ($n in $SourceCandidates) { if (Test-Path (Join-Path $ScriptDir "v.$ver\$n")) { return $n } }
+    return $null
+}
 
 $PluginPathId = "$WsMajor.$WsMinor"
 foreach ($base in @($(if ($WiresharkPath) { Join-Path $WiresharkPath "plugins" }), "$env:APPDATA\Wireshark\plugins") | Where-Object { $_ }) {
@@ -279,7 +287,7 @@ if ($action -ne "i") { Write-Host "Invalid choice." -ForegroundColor Red; Pause-
 $InstalledVersion = $null
 foreach ($e in $PcFiles) { if ($e.Note -match 'loaded by your Wireshark' -and $e.Note -match '(\d+\.\d+\.\d+)') { $InstalledVersion = $Matches[1] } }
 
-$Versions = @($LatestVersion, $LegacyVersion | Where-Object { Test-Path (Join-Path $ScriptDir "v.$_\$SourceBinary") })
+$Versions = @($LatestVersion, $LegacyVersion | Where-Object { Get-SourceBinary $_ })
 if ($Versions.Count -eq 0) {
     Write-Host "This installer has no PacketCircle build for Wireshark $WsMajor.$WsMinor ($SourceBinary missing)." -ForegroundColor Red
     Pause-Exit 1
@@ -293,12 +301,13 @@ for ($i = 0; $i -lt $Versions.Count; $i++) {
     if ($v -eq $InstalledVersion) { $label += " (installed, reinstall)" }
     Write-Host ("  {0}) v.{1}  {2}" -f ($i + 1), $v, $label) -ForegroundColor Green
 }
-if ($WsMajor -ge 5 -and -not (Test-Path (Join-Path $ScriptDir "v.$LegacyVersion\$SourceBinary"))) {
+if ($WsMajor -ge 5 -and -not (Get-SourceBinary $LegacyVersion)) {
     Write-Host "  (v.$LegacyVersion has no Wireshark 5 build)" -ForegroundColor DarkGray
 }
 $c = Ask "Choice [1]" "1"
 if ($c -notmatch '^\d+$' -or [int]$c -lt 1 -or [int]$c -gt $Versions.Count) { Write-Host "Invalid choice." -ForegroundColor Red; Pause-Exit 1 }
 $SelectedVersion = $Versions[[int]$c - 1]
+$SourceBinary = Get-SourceBinary $SelectedVersion
 $PluginFile = Join-Path $ScriptDir "v.$SelectedVersion\$SourceBinary"
 Write-Host "[OK] PacketCircle v.$SelectedVersion ($SourceBinary, $([math]::Round((Get-Item $PluginFile).Length / 1KB)) KB)" -ForegroundColor Green
 

@@ -28,6 +28,8 @@ All notable changes to PacketCircle will be documented in this file.
 - Uninstall removes every PacketCircle copy and optionally the saved preferences (~/.PacketCircle).
 - Choosing Standard now removes an earlier Graph View opt-in; macOS clears the download quarantine flag;
   Windows writes settings.ini without a BOM.
+- Windows release binaries are named per Wireshark series like on Linux: `packetcircle-ws46.dll`,
+  `packetcircle-ws50.dll` (the installer still reads `packetcircle.dll` from older releases).
 
 ### Performance
 - Conversation dialogs (TCP Details, TCP Stats, Follow TCP, Compare, UDP Details and the protocol
