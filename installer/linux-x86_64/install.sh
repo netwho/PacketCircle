@@ -3,8 +3,10 @@
 # PacketCircle Installer for Linux (x86_64)
 # =============================================================================
 #
-#   1. Detects Wireshark and its version (4.0, 4.2, 4.4, 4.6 load PacketCircle
-#      as an epan plugin, 5.0 as a UI plugin) and picks the matching build.
+#   1. Finds every Wireshark installation (system package, /usr/local, /opt,
+#      ~/.local/opt builds and launchers in ~/.local/bin) and, when there is more
+#      than one version, asks which one to install PacketCircle for. 4.0, 4.2,
+#      4.4, 4.6 load PacketCircle as an epan plugin, 5.0 as a UI plugin.
 #   2. Lists every plugin of ours it finds (PacketCircle, WS-PluginManager,
 #      PacketSanitizer Pro, PacketReporter Pro and our Lua plugins) in all
 #      Wireshark version folders, and offers to remove any or all of them.
@@ -20,7 +22,19 @@
 # Binaries per release folder (v.X.Y.Z/):  packetcircle-wsNN.so  (ws40 ws42 ws44 ws46 ws50)
 #
 # Usage:  chmod +x install.sh && ./install.sh
+#         ./install.sh --wireshark <tshark, wireshark or launcher | install prefix>
+#             use that Wireshark only (e.g. a build in a custom folder)
 # =============================================================================
+
+WS_ARG=""
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --wireshark)   WS_ARG="$2"; shift 2 ;;
+        --wireshark=*) WS_ARG="${1#*=}"; shift ;;
+        -h|--help)     awk 'NR > 4 && /^# =====/ { exit } NR > 4 { sub(/^# ?/, ""); print }' "$0"; exit 0 ;;
+        *) printf "Unknown option: %s  (see --help)\n" "$1"; exit 1 ;;
+    esac
+done
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PLUGIN_NAME="packetcircle.so"
@@ -70,14 +84,72 @@ fi
 # Wireshark
 # =============================================================================
 extract_pkg_version() { sed 's/^[0-9]*://' | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1; }
-WS_VERSION=""; WS_SOURCE=""
-for cmd in tshark wireshark; do
-    [ -n "$WS_VERSION" ] && break
-    if command -v "$cmd" >/dev/null 2>&1; then
-        WS_VERSION=$("$cmd" --version 2>/dev/null | head -1 | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1)
-        WS_SOURCE="$(command -v "$cmd")"
+run_t() { if command -v timeout >/dev/null 2>&1; then timeout 20 "$@"; else "$@"; fi; }
+ws_version_of() { run_t "$1" --version 2>/dev/null </dev/null | head -1 | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1; }
+# plugin base folder (no version subfolder) of the installation a binary belongs to
+ws_global_plugins_of() {
+    local b="$1" ts g p
+    for ts in "$b" "$(dirname "$b")/tshark"; do
+        case "$(basename "$ts")" in tshark*) ;; *) continue ;; esac
+        [ -x "$ts" ] || continue
+        g=$(run_t "$ts" -G folders 2>/dev/null </dev/null | awk -F'\t' '/^Global Lua Plugins:/ { print $2; exit }')
+        [ -n "$g" ] && { printf "%s" "$g"; return; }
+    done
+    p=$(dirname "$(dirname "$(readlink -f "$b")")")
+    for g in "$p/lib/wireshark/plugins" "$p/lib/x86_64-linux-gnu/wireshark/plugins" "$p/lib64/wireshark/plugins"; do
+        [ -d "$g" ] && { printf "%s" "$g"; return; }
+    done
+}
+
+# Candidates: PATH, system folders, builds in ~/.local/opt and /opt, launchers in ~/.local/bin
+WS_CAND=()
+add_cand() { [ -f "$1" ] && [ -x "$1" ] && WS_CAND+=("$1"); return 0; }
+if [ -n "$WS_ARG" ]; then
+    if [ -d "$WS_ARG" ]; then
+        for n in tshark wireshark; do add_cand "$WS_ARG/bin/$n"; add_cand "$WS_ARG/$n"; done
+    else
+        add_cand "$WS_ARG"
     fi
+    if [ ${#WS_CAND[@]} -eq 0 ]; then
+        printf "${RED}No tshark or wireshark found at %s.${NC}\n" "$WS_ARG"; exit 1
+    fi
+else
+    IFS=: read -ra PATH_DIRS <<< "$PATH"
+    for d in "${PATH_DIRS[@]}" /usr/bin /usr/local/bin "$HOME"/.local/opt/*/bin /opt/*/bin; do
+        for n in tshark wireshark; do add_cand "$d/$n"; done
+    done
+    for f in "$HOME"/.local/bin/tshark* "$HOME"/.local/bin/wireshark*; do add_cand "$f"; done
+fi
+
+# One entry per major.minor (they share one plugin folder); remember every installation's own plugin folder
+WS_VER=(); WS_BIN=(); EXTRA_ROOTS=(); SEEN_BIN="|"
+for b in "${WS_CAND[@]}"; do
+    r=$(readlink -f "$b")
+    case "$SEEN_BIN" in *"|$r|"*) continue ;; esac
+    SEEN_BIN="$SEEN_BIN$r|"
+    v=$(ws_version_of "$b")
+    [ -n "$v" ] || continue
+    g=$(ws_global_plugins_of "$b"); [ -n "$g" ] && EXTRA_ROOTS+=("$g")
+    dup=false
+    for i in "${!WS_VER[@]}"; do [ "${WS_VER[$i]%.*}" = "${v%.*}" ] && dup=true; done
+    [ "$dup" = true ] || { WS_VER+=("$v"); WS_BIN+=("$b"); }
 done
+
+WS_VERSION=""; WS_SOURCE=""
+if [ ${#WS_VER[@]} -eq 1 ]; then
+    WS_VERSION="${WS_VER[0]}"; WS_SOURCE="${WS_BIN[0]}"
+elif [ ${#WS_VER[@]} -gt 1 ]; then
+    printf "${BOLD}Wireshark installations found:${NC}\n"
+    for i in "${!WS_VER[@]}"; do
+        printf "  ${BOLD}%d${NC}) Wireshark %-8s %s\n" $((i + 1)) "${WS_VER[$i]}" "$(pretty "${WS_BIN[$i]}")"
+    done
+    printf "  Each version loads its own copy of PacketCircle; run the installer again for another one.\n"
+    ask "Install / remove PacketCircle for [1]: " "1"
+    case "$REPLY" in *[!0-9]*|"") printf "Invalid choice.\n"; exit 1 ;; esac
+    if [ "$REPLY" -lt 1 ] || [ "$REPLY" -gt ${#WS_VER[@]} ]; then printf "Invalid choice.\n"; exit 1; fi
+    WS_VERSION="${WS_VER[$((REPLY - 1))]}"; WS_SOURCE="${WS_BIN[$((REPLY - 1))]}"
+    printf "\n"
+fi
 if [ -z "$WS_VERSION" ] && command -v dpkg-query >/dev/null 2>&1; then
     for pkg in wireshark-common wireshark wireshark-qt libwireshark-data; do
         if dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null | grep -q "install ok installed"; then
@@ -114,7 +186,13 @@ fi
 WS_MAJOR=$(printf "%s" "$WS_VERSION" | cut -d. -f1)
 WS_MINOR=$(printf "%s" "$WS_VERSION" | cut -d. -f2)
 case "$WS_MAJOR$WS_MINOR" in *[!0-9]*|"") printf "${RED}Invalid Wireshark version '%s'.${NC}\n" "$WS_VERSION"; exit 1 ;; esac
-printf "${GREEN}✓${NC} Wireshark %s  (%s)\n" "$WS_VERSION" "$WS_SOURCE"
+printf "${GREEN}✓${NC} Wireshark %s  (%s)\n" "$WS_VERSION" "$(pretty "$WS_SOURCE")"
+# Lua plugins sit in one folder that every Wireshark version reads, so Wireshark 5 anywhere matters for them
+ANY_WS5=false; [ "$WS_MAJOR" -ge 5 ] && ANY_WS5=true
+for v in "${WS_VER[@]}"; do [ "${v%%.*}" -ge 5 ] && ANY_WS5=true; done
+installed_mm() {   # installed_mm 5.0 -> 0 when that Wireshark version was found
+    local v; for v in "${WS_VER[@]}"; do [ "${v%.*}" = "$1" ] && return 0; done; return 1
+}
 
 # Matching build
 WS_TAG=""
@@ -131,16 +209,8 @@ fi
 if [ "$WS_MAJOR" -ge 5 ]; then PLUGIN_TYPE="ui"; else PLUGIN_TYPE="epan"; fi
 SOURCE_BINARY="packetcircle-${WS_TAG:-none}.so"
 
-# Plugin folder name ("4.6", "5.0"), as on disk if it already exists
-PLUGIN_PATH_ID=""
-for base in /usr/lib/x86_64-linux-gnu/wireshark/plugins /usr/lib64/wireshark/plugins /usr/lib/wireshark/plugins "$HOME/.local/lib/wireshark/plugins"; do
-    [ -d "$base" ] || continue
-    for dir in "$base"/*/; do
-        b=$(basename "$dir")
-        if printf "%s" "$b" | grep -qE "^${WS_MAJOR}[.-]${WS_MINOR}$"; then PLUGIN_PATH_ID="$b"; break 2; fi
-    done
-done
-[ -z "$PLUGIN_PATH_ID" ] && PLUGIN_PATH_ID="${WS_MAJOR}.${WS_MINOR}"
+# Plugin folder name: Wireshark on Linux always reads "<major>.<minor>" ("4-6" is the macOS app's name)
+PLUGIN_PATH_ID="${WS_MAJOR}.${WS_MINOR}"
 PERSONAL_PLUGIN_DIR="$HOME/.local/lib/wireshark/plugins/$PLUGIN_PATH_ID/$PLUGIN_TYPE"
 printf "  Plugin type ${CYAN}%s${NC}, folder ${CYAN}%s${NC}\n" "$PLUGIN_TYPE" "$(pretty "$PERSONAL_PLUGIN_DIR")"
 
@@ -161,6 +231,7 @@ SCAN_ROOTS=(
     /usr/lib/wireshark/plugins
     /usr/local/lib/wireshark/plugins
     /usr/local/lib/x86_64-linux-gnu/wireshark/plugins
+    "${EXTRA_ROOTS[@]}"
 )
 
 # product name for a file name, empty if it is not one of ours
@@ -212,12 +283,22 @@ scan_ours() {
                     if [ "$prod" = "ASK (Lua)" ] && [ "$(lc "$name")" = "ask.lua" ]; then
                         local av; av=$(ask_version "$f")
                         note="${av:+v$av, }Lua plugin"
-                        if [ "$WS_MAJOR" -ge 5 ] && { [ -z "$av" ] || ver_lt "$av" "$ASK_MIN"; }; then
+                        if [ "$ANY_WS5" = true ] && { [ -z "$av" ] || ver_lt "$av" "$ASK_MIN"; }; then
                             note="$note; fails to load in Wireshark 5 (needs ASK $ASK_MIN or newer)"
                         fi
                     fi
+                elif [ -z "$vd" ]; then
+                    note="not loaded: binary plugins belong in a <version>/epan or <version>/ui folder"
+                elif [ -n "$vd" ] && [ "$vd" != "$vmaj.$vmin" ]; then
+                    note="not loaded: Wireshark on Linux reads $vmaj.$vmin/, not $vd/"
                 elif [ -n "$vd" ] && { [ "$vmaj" != "$WS_MAJOR" ] || [ "$vmin" != "$WS_MINOR" ]; }; then
-                    note="for Wireshark $vmaj.$vmin, not loaded by your $WS_MAJOR.$WS_MINOR"
+                    if installed_mm "$vmaj.$vmin"; then
+                        note="for your Wireshark $vmaj.$vmin (not the one selected)"
+                    elif [ ${#WS_VER[@]} -eq 0 ] || [ -n "$WS_ARG" ]; then
+                        note="for Wireshark $vmaj.$vmin, not loaded by your $WS_MAJOR.$WS_MINOR"
+                    else
+                        note="for Wireshark $vmaj.$vmin, which is not installed here: not loaded"
+                    fi
                 elif [ "$prod" = "PacketCircle" ] && [ "$WS_MAJOR" -ge 5 ] && printf "%s" "$f" | grep -q "/epan/"; then
                     note="wrong folder: Wireshark 5 fails to load it from epan/"
                 elif [ "$prod" = "PacketCircle" ] && [ "$WS_MAJOR" -lt 5 ] && printf "%s" "$f" | grep -q "/ui/"; then
@@ -311,7 +392,7 @@ for i in "${!FOUND_PATH[@]}"; do
     newer=false; [ -n "$ASK_BUNDLED_VER" ] && { [ -z "$v" ] || ver_lt "$v" "$ASK_BUNDLED_VER"; } && newer=true
     [ "$old" = true ] || [ "$newer" = true ] || continue
     printf "\n${BOLD}ASK${NC} (Analyst's Shark Knife) %s is version %s.\n" "$(pretty "$f")" "${v:-unknown}"
-    if [ "$old" = true ] && [ "$WS_MAJOR" -ge 5 ]; then
+    if [ "$old" = true ] && [ "$ANY_WS5" = true ]; then
         printf "  ${YELLOW}ASK before %s does not load in Wireshark 5. Wireshark 5 runs its Lua plugins on Lua 5.5,\n" "$ASK_MIN"
         printf "  which ASK %s and older stop on (\"attempt to assign to const variable 'line'\"), and\n" "${v:-0.2.7}"
         printf "  Wireshark shows that error at every start.${NC}\n"
@@ -328,7 +409,7 @@ for i in "${!FOUND_PATH[@]}"; do
             printf "  ${RED}✗ could not update %s${NC}\n" "$f"
         fi
     fi
-    if [ "$old" = true ] && [ "$WS_MAJOR" -ge 5 ]; then
+    if [ "$old" = true ] && [ "$ANY_WS5" = true ]; then
         if yes_no "  Remove this ASK so Wireshark 5 starts without the error? [Y/n]: " "Y"; then
             if remove_path "$f"; then
                 printf "  ${GREEN}✓${NC} removed %s. Reinstall ASK %s or newer from https://github.com/netwho/ask\n" "$(pretty "$f")" "$ASK_MIN"
@@ -347,26 +428,45 @@ done
 # Main menu
 # =============================================================================
 PC_FOUND=$(pc_count)
+# PacketCircle copies the selected Wireshark loads (or tries to load)
+is_sel_copy() {
+    [ "${FOUND_PROD[$1]}" = "PacketCircle" ] && [ "${FOUND_KIND[$1]}" = "bin" ] || return 1
+    case "${FOUND_NOTE[$1]}" in *"loaded by your Wireshark"*|*"wrong folder"*) return 0 ;; esac
+    return 1
+}
+PC_SEL=0
+for i in "${!FOUND_PATH[@]}"; do is_sel_copy "$i" && PC_SEL=$((PC_SEL + 1)); done
+MULTI_WS=false; [ ${#WS_VER[@]} -gt 1 ] && MULTI_WS=true
+
 printf "\nWhat would you like to do?\n\n"
 printf "  ${GREEN}i${NC}) Install / upgrade PacketCircle for Wireshark %s.%s\n" "$WS_MAJOR" "$WS_MINOR"
-[ "$PC_FOUND" -gt 0 ] && printf "  ${RED}u${NC}) Uninstall PacketCircle (all copies, optionally its preferences)\n"
+if [ "$MULTI_WS" = true ]; then
+    [ "$PC_SEL" -gt 0 ] && printf "  ${RED}u${NC}) Uninstall PacketCircle from Wireshark %s.%s only\n" "$WS_MAJOR" "$WS_MINOR"
+    [ "$PC_FOUND" -gt 0 ] && printf "  ${RED}r${NC}) Remove PacketCircle from every Wireshark version (optionally its preferences)\n"
+else
+    [ "$PC_FOUND" -gt 0 ] && printf "  ${RED}u${NC}) Uninstall PacketCircle (all copies, optionally its preferences)\n"
+fi
 printf "  ${YELLOW}q${NC}) Quit\n\n"
 ask "Choice [i]: " "i"
 ACTION=$(lc "$REPLY")
 
-uninstall_pc() {
-    local i removed=0
+uninstall_pc() {   # uninstall_pc all|sel
+    local i removed=0 scope="$1"
     printf "\nPacketCircle files to remove:\n"
     for i in "${!FOUND_PATH[@]}"; do
-        [ "${FOUND_PROD[$i]}" = "PacketCircle" ] && [ "${FOUND_KIND[$i]}" = "bin" ] && printf "  %s\n" "$(pretty "${FOUND_PATH[$i]}")"
+        [ "${FOUND_PROD[$i]}" = "PacketCircle" ] && [ "${FOUND_KIND[$i]}" = "bin" ] || continue
+        [ "$scope" = sel ] && ! is_sel_copy "$i" && continue
+        printf "  %s\n" "$(pretty "${FOUND_PATH[$i]}")"
     done
     if ! yes_no "Remove them? [y/N]: " "N"; then printf "Uninstall cancelled.\n"; return 1; fi
     for i in "${!FOUND_PATH[@]}"; do
         [ "${FOUND_PROD[$i]}" = "PacketCircle" ] && [ "${FOUND_KIND[$i]}" = "bin" ] || continue
+        [ "$scope" = sel ] && ! is_sel_copy "$i" && continue
         if remove_path "${FOUND_PATH[$i]}"; then removed=$((removed + 1)); else printf "  ${RED}✗ could not remove %s${NC}\n" "${FOUND_PATH[$i]}"; fi
     done
     printf "${GREEN}✓${NC} Removed %d PacketCircle file(s).\n" "$removed"
-    if [ -d "$PREFS_DIR" ]; then
+    # preferences are shared by every Wireshark version: only offered when removing everywhere
+    if [ "$scope" = all ] && [ -d "$PREFS_DIR" ]; then
         printf "\nSaved preferences: %s\n" "$(pretty "${PREFS_DIR}")"
         printf "  (window layout, thresholds, report configuration, Graph View opt-in)\n"
         if yes_no "Delete the saved preferences too? [y/N]: " "N"; then
@@ -380,8 +480,15 @@ uninstall_pc() {
 
 case "$ACTION" in
     u)
+        if [ "$MULTI_WS" = true ]; then
+            if [ "$PC_SEL" -eq 0 ]; then printf "\n${YELLOW}PacketCircle is not installed for Wireshark %s.%s.${NC}\n\n" "$WS_MAJOR" "$WS_MINOR"; exit 0; fi
+            uninstall_pc sel; exit 0
+        fi
         if [ "$PC_FOUND" -eq 0 ]; then printf "\n${YELLOW}PacketCircle is not installed.${NC}\n\n"; exit 0; fi
-        uninstall_pc; exit 0 ;;
+        uninstall_pc all; exit 0 ;;
+    r)
+        if [ "$PC_FOUND" -eq 0 ]; then printf "\n${YELLOW}PacketCircle is not installed.${NC}\n\n"; exit 0; fi
+        uninstall_pc all; exit 0 ;;
     q) printf "Bye.\n"; exit 0 ;;
     i) ;;
     *) printf "Invalid choice.\n"; exit 1 ;;
@@ -491,4 +598,11 @@ printf "  PacketCircle ${CYAN}v.%s${NC} for Wireshark %s.%s (%s plugin)" "$SELEC
 printf "\n  %s\n\n" "$TARGET"
 printf "  1. Restart Wireshark\n  2. Open a capture\n  3. Tools → PacketCircle\n\n"
 printf "  Not in the menu? Help → About Wireshark → Plugins, and:\n  wireshark -o log.level:debug 2>&1 | grep -i packetcircle\n\n"
-printf "  Run this script again to uninstall (u) or to change the feature set.\n\n"
+printf "  Run this script again to uninstall (u) or to change the feature set.\n"
+if [ "$MULTI_WS" = true ]; then
+    for v in "${WS_VER[@]}"; do
+        [ "${v%.*}" = "$WS_MAJOR.$WS_MINOR" ] && continue
+        printf "  Also using Wireshark %s? Run it again and pick that one.\n" "$v"
+    done
+fi
+printf "\n"
