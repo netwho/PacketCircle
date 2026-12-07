@@ -60,6 +60,7 @@ You can switch versions at any time by re-running the installer.
 - Detects your Wireshark version and the matching plugin folder (`epan/` on 4.x, `ui/` on 5.x)
 - Lists the plugins of ours it finds in any Wireshark version folder (PacketCircle, WS-PluginManager, PacketSanitizer Pro, PacketReporter Pro, ASK and our other Lua plugins) with their status, and offers to remove any or all of them
 - Installs the build for your Wireshark and offers to remove other PacketCircle copies the same Wireshark would load
+- Finds an older **ASK** (Analyst's Shark Knife) and offers to update it to the ASK 0.2.8 included in the installer (`ask/ask.lua`; your API keys in `~/.ask/` stay, the old file is saved there). ASK before 0.2.8 does not load in Wireshark 5 (Lua 5.5): on Wireshark 5 the installer explains this and, if you do not update, offers to remove it
 - Offers **u) Uninstall** when PacketCircle is installed, optionally deleting its saved settings (`~/.PacketCircle`)
 
 ---

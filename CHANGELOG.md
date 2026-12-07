@@ -29,6 +29,9 @@ All notable changes to PacketCircle will be documented in this file.
 - The Graph View (beta) is now part of the default **Full** feature set; **Without Graph View** leaves it off
   and removes an earlier opt-in. macOS clears the download quarantine flag;
   Windows writes settings.ini without a BOM.
+- ASK (our Lua plugin) older than 0.2.8 is flagged on Wireshark 5, where it fails to load (Lua 5.5);
+  the installers offer to update it to the bundled ASK 0.2.8 (`installer/common/ask/`, old file saved
+  in `~/.ask/`) or, on Wireshark 5, to remove it.
 - Windows release binaries are named per Wireshark series like on Linux: `packetcircle-ws46.dll`,
   `packetcircle-ws50.dll` (the installer still reads `packetcircle.dll` from older releases).
 

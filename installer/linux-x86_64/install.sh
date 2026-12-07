@@ -8,6 +8,8 @@
 #   2. Lists every plugin of ours it finds (PacketCircle, WS-PluginManager,
 #      PacketSanitizer Pro, PacketReporter Pro and our Lua plugins) in all
 #      Wireshark version folders, and offers to remove any or all of them.
+#      An ASK (our Lua plugin) older than 0.2.8 cannot load in Wireshark 5: the
+#      installer offers to update it from ask/ask.lua, or else to remove it.
 #   3. Installs / upgrades PacketCircle for the detected Wireshark version, or
 #      uninstalls it (optionally with its saved preferences in ~/.PacketCircle).
 #
@@ -43,6 +45,14 @@ yes_no() {   # yes_no "<prompt>" "<Y|N>"  -> 0 for yes
 }
 lc() { printf "%s" "$1" | tr '[:upper:]' '[:lower:]'; }
 pretty() { case "$1" in "$HOME"/*) printf "~%s" "${1#"$HOME"}" ;; *) printf "%s" "$1" ;; esac; }
+
+# ASK (Analyst's Shark Knife, our Lua plugin): versions before 0.2.8 fail to load in Wireshark 5
+ASK_MIN="0.2.8"
+ask_version() { grep -m1 -oE 'version = "[0-9]+\.[0-9]+\.[0-9]+"' "$1" 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+'; }
+ver_lt() {   # ver_lt A B -> 0 when version A < B
+    awk -v a="$1" -v b="$2" 'BEGIN { n = split(a, x, "."); m = split(b, y, "."); if (m > n) n = m
+        for (i = 1; i <= n; i++) { if (x[i] + 0 < y[i] + 0) exit 0; if (x[i] + 0 > y[i] + 0) exit 1 } exit 1 }'
+}
 
 printf "\n"
 printf "${BLUE}╔══════════════════════════════════════════════════╗${NC}\n"
@@ -199,6 +209,13 @@ scan_ours() {
             if [ -z "$note" ]; then
                 if [ "$kind" = "lua" ]; then
                     note="Lua plugin"
+                    if [ "$prod" = "ASK (Lua)" ] && [ "$(lc "$name")" = "ask.lua" ]; then
+                        local av; av=$(ask_version "$f")
+                        note="${av:+v$av, }Lua plugin"
+                        if [ "$WS_MAJOR" -ge 5 ] && { [ -z "$av" ] || ver_lt "$av" "$ASK_MIN"; }; then
+                            note="$note; fails to load in Wireshark 5 (needs ASK $ASK_MIN or newer)"
+                        fi
+                    fi
                 elif [ -n "$vd" ] && { [ "$vmaj" != "$WS_MAJOR" ] || [ "$vmin" != "$WS_MINOR" ]; }; then
                     note="for Wireshark $vmaj.$vmin, not loaded by your $WS_MAJOR.$WS_MINOR"
                 elif [ "$prod" = "PacketCircle" ] && [ "$WS_MAJOR" -ge 5 ] && printf "%s" "$f" | grep -q "/epan/"; then
@@ -226,7 +243,7 @@ show_found() {
     fi
     for i in "${!FOUND_PATH[@]}"; do
         local col="$NC"
-        case "${FOUND_NOTE[$i]}" in *"wrong folder"*) col="$RED" ;; *"not loaded"*) col="$GRAY" ;; *"loaded by"*) col="$GREEN" ;; esac
+        case "${FOUND_NOTE[$i]}" in *"fails to load"*) col="$RED" ;; *"wrong folder"*) col="$RED" ;; *"not loaded"*) col="$GRAY" ;; *"loaded by"*) col="$GREEN" ;; esac
         printf "  ${BOLD}%2d${NC}) %-28s %s\n" $((i + 1)) "${FOUND_PROD[$i]}" "$(pretty "${FOUND_PATH[$i]}")"
         printf "      ${col}%s${NC}\n" "${FOUND_NOTE[$i]}"
     done
@@ -276,6 +293,55 @@ if [ ${#FOUND_PATH[@]} -gt 0 ]; then
         scan_ours
     fi
 fi
+
+# =============================================================================
+# ASK: update an old copy, or remove it where Wireshark 5 cannot load it
+# =============================================================================
+ASK_BUNDLED=""
+for c in "$SCRIPT_DIR/ask/ask.lua" "$SCRIPT_DIR/../common/ask/ask.lua"; do
+    [ -f "$c" ] && { ASK_BUNDLED="$c"; break; }
+done
+ASK_BUNDLED_VER=""; [ -n "$ASK_BUNDLED" ] && ASK_BUNDLED_VER=$(ask_version "$ASK_BUNDLED")
+ASK_CHANGED=false
+for i in "${!FOUND_PATH[@]}"; do
+    f="${FOUND_PATH[$i]}"
+    [ "${FOUND_PROD[$i]}" = "ASK (Lua)" ] && [ "$(lc "$(basename "$f")")" = "ask.lua" ] || continue
+    v=$(ask_version "$f")
+    old=false; { [ -z "$v" ] || ver_lt "$v" "$ASK_MIN"; } && old=true
+    newer=false; [ -n "$ASK_BUNDLED_VER" ] && { [ -z "$v" ] || ver_lt "$v" "$ASK_BUNDLED_VER"; } && newer=true
+    [ "$old" = true ] || [ "$newer" = true ] || continue
+    printf "\n${BOLD}ASK${NC} (Analyst's Shark Knife) %s is version %s.\n" "$(pretty "$f")" "${v:-unknown}"
+    if [ "$old" = true ] && [ "$WS_MAJOR" -ge 5 ]; then
+        printf "  ${YELLOW}ASK before %s does not load in Wireshark 5. Wireshark 5 runs its Lua plugins on Lua 5.5,\n" "$ASK_MIN"
+        printf "  which ASK %s and older stop on (\"attempt to assign to const variable 'line'\"), and\n" "${v:-0.2.7}"
+        printf "  Wireshark shows that error at every start.${NC}\n"
+    fi
+    if [ "$newer" = true ]; then
+        printf "  This installer includes ASK %s, which runs on Wireshark 4 and 5. Only ask.lua is\n" "$ASK_BUNDLED_VER"
+        printf "  replaced: your API keys (~/.ask/) stay, the old file is saved in ~/.ask/.\n"
+        if yes_no "  Update ASK to $ASK_BUNDLED_VER? [Y/n]: " "Y"; then
+            mkdir -p "$HOME/.ask" && cp -p "$f" "$HOME/.ask/ask.lua.${v:-old}.bak" 2>/dev/null
+            if cp "$ASK_BUNDLED" "$f" 2>/dev/null || { printf "  ${YELLOW}%s needs admin rights.${NC}\n" "$f"; sudo cp "$ASK_BUNDLED" "$f"; }; then
+                printf "  ${GREEN}✓${NC} ASK updated to %s (old file: ~/.ask/ask.lua.%s.bak)\n" "$ASK_BUNDLED_VER" "${v:-old}"
+                ASK_CHANGED=true; continue
+            fi
+            printf "  ${RED}✗ could not update %s${NC}\n" "$f"
+        fi
+    fi
+    if [ "$old" = true ] && [ "$WS_MAJOR" -ge 5 ]; then
+        if yes_no "  Remove this ASK so Wireshark 5 starts without the error? [Y/n]: " "Y"; then
+            if remove_path "$f"; then
+                printf "  ${GREEN}✓${NC} removed %s. Reinstall ASK %s or newer from https://github.com/netwho/ask\n" "$(pretty "$f")" "$ASK_MIN"
+                ASK_CHANGED=true
+            else
+                printf "  ${RED}✗ could not remove %s${NC}\n" "$f"
+            fi
+        else
+            printf "  Kept. Wireshark 5 keeps showing the Lua error until ASK is updated or removed.\n"
+        fi
+    fi
+done
+[ "$ASK_CHANGED" = true ] && scan_ours
 
 # =============================================================================
 # Main menu

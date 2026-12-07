@@ -7,6 +7,8 @@
 #   2. Lists every plugin of ours it finds (PacketCircle, WS-PluginManager,
 #      PacketSanitizer Pro, PacketReporter Pro and our Lua plugins) in all
 #      Wireshark version folders, and offers to remove any or all of them.
+#      An ASK (our Lua plugin) older than 0.2.8 cannot load in Wireshark 5: the
+#      installer offers to update it from ask\ask.lua, or else to remove it.
 #   3. Installs / upgrades PacketCircle for the detected Wireshark version, or
 #      uninstalls it (optionally with its saved preferences in %USERPROFILE%\.PacketCircle).
 #
@@ -44,6 +46,15 @@ function Ask($prompt, $default) {
     return $r.Trim()
 }
 function YesNo($prompt, $default) { (Ask $prompt $default) -match '^(y|yes)$' }
+# ASK (Analyst's Shark Knife, our Lua plugin): versions before 0.2.8 fail to load in Wireshark 5
+$AskMin = [version]"0.2.8"
+function Get-AskVersion($path) {
+    try {
+        $m = Select-String -LiteralPath $path -Pattern 'version = "(\d+\.\d+\.\d+)"' -List -ErrorAction Stop
+        if ($m) { return [version]$m.Matches[0].Groups[1].Value }
+    } catch {}
+    return $null
+}
 function Pretty($p) {
     foreach ($pair in @(@($env:APPDATA, '%APPDATA%'), @($env:LOCALAPPDATA, '%LOCALAPPDATA%'), @($env:USERPROFILE, '%USERPROFILE%'))) {
         if ($pair[0] -and $p.StartsWith($pair[0], [StringComparison]::OrdinalIgnoreCase)) { return $pair[1] + $p.Substring($pair[0].Length) }
@@ -171,6 +182,11 @@ function Scan-Ours {
                 $note = "inactive copy ($($f.Extension.TrimStart('.'))), not loaded"
             } elseif ($kind -eq "lua") {
                 $note = "Lua plugin"
+                if ($lname -eq "ask.lua") {
+                    $av = Get-AskVersion $f.FullName
+                    if ($av) { $note = "v$av, Lua plugin" }
+                    if ($WsMajor -ge 5 -and (-not $av -or $av -lt $AskMin)) { $note += "; fails to load in Wireshark 5 (needs ASK $AskMin or newer)" }
+                }
             } else {
                 $vmaj = $null; $vmin = $null
                 if ($vd -match '^(\d+)[\.\-](\d+)$') { $vmaj = [int]$Matches[1]; $vmin = [int]$Matches[2] }
@@ -201,7 +217,7 @@ function Show-Found($list) {
     for ($i = 0; $i -lt $list.Count; $i++) {
         $e = $list[$i]
         $col = "Gray"
-        if ($e.Note -match 'wrong folder') { $col = "Red" } elseif ($e.Note -match 'not loaded') { $col = "DarkGray" } elseif ($e.Note -match 'loaded by') { $col = "Green" }
+        if ($e.Note -match 'fails to load|wrong folder') { $col = "Red" } elseif ($e.Note -match 'not loaded') { $col = "DarkGray" } elseif ($e.Note -match 'loaded by') { $col = "Green" }
         Write-Host ("  {0,2}) {1,-28} {2}" -f ($i + 1), $e.Product, (Pretty $e.Path))
         Write-Host ("      {0}" -f $e.Note) -ForegroundColor $col
     }
@@ -244,6 +260,56 @@ if ($Found.Count -gt 0) {
         $Found = Scan-Ours
     }
 }
+
+# =============================================================================
+# ASK: update an old copy, or remove it where Wireshark 5 cannot load it
+# =============================================================================
+$AskBundled = @((Join-Path $ScriptDir "ask\ask.lua"), (Join-Path $ScriptDir "..\common\ask\ask.lua")) | Where-Object { Test-Path $_ } | Select-Object -First 1
+$AskBundledVer = if ($AskBundled) { Get-AskVersion $AskBundled } else { $null }
+$AskChanged = $false
+foreach ($e in @($Found | Where-Object { $_.Product -eq "ASK (Lua)" -and (Split-Path $_.Path -Leaf) -ieq "ask.lua" })) {
+    $v = Get-AskVersion $e.Path
+    $old = (-not $v) -or ($v -lt $AskMin)
+    $newer = [bool]$AskBundledVer -and ((-not $v) -or ($v -lt $AskBundledVer))
+    if (-not ($old -or $newer)) { continue }
+    $vs = if ($v) { "$v" } else { "unknown" }
+    Write-Host ""
+    Write-Host "ASK (Analyst's Shark Knife) $(Pretty $e.Path) is version $vs." -ForegroundColor White
+    if ($old -and $WsMajor -ge 5) {
+        Write-Host "  ASK before $AskMin does not load in Wireshark 5. Wireshark 5 runs its Lua plugins on Lua 5.5," -ForegroundColor Yellow
+        Write-Host "  which ASK $(if ($v) { $vs } else { '0.2.7' }) and older stop on (`"attempt to assign to const variable 'line'`"), and" -ForegroundColor Yellow
+        Write-Host "  Wireshark shows that error at every start." -ForegroundColor Yellow
+    }
+    if ($newer) {
+        Write-Host "  This installer includes ASK $AskBundledVer, which runs on Wireshark 4 and 5. Only ask.lua is"
+        Write-Host "  replaced: your API keys (%USERPROFILE%\.ask\) stay, the old file is saved in %USERPROFILE%\.ask\."
+        if (YesNo "  Update ASK to ${AskBundledVer}? [Y/n]" "Y") {
+            $bakDir = Join-Path $env:USERPROFILE ".ask"
+            $bak = Join-Path $bakDir "ask.lua.$(if ($v) { $vs } else { 'old' }).bak"
+            try {
+                New-Item -ItemType Directory -Force -Path $bakDir | Out-Null
+                Copy-Item -LiteralPath $e.Path $bak -Force
+                Copy-Item -LiteralPath $AskBundled $e.Path -Force -ErrorAction Stop
+                Write-Host "  [OK] ASK updated to $AskBundledVer (old file: $(Pretty $bak))" -ForegroundColor Green
+                $AskChanged = $true; continue
+            } catch {
+                Write-Host "  Could not update $($e.Path) ($($_.Exception.Message.Trim()))." -ForegroundColor Red
+                if ($e.Path -like "$env:ProgramFiles*") { Write-Host "  Files under Program Files need an installer started as administrator." -ForegroundColor Yellow }
+            }
+        }
+    }
+    if ($old -and $WsMajor -ge 5) {
+        if (YesNo "  Remove this ASK so Wireshark 5 starts without the error? [Y/n]" "Y") {
+            if (Remove-PluginFile $e.Path) {
+                Write-Host "  [OK] removed $(Pretty $e.Path). Reinstall ASK $AskMin or newer from https://github.com/netwho/ask" -ForegroundColor Green
+                $AskChanged = $true
+            }
+        } else {
+            Write-Host "  Kept. Wireshark 5 keeps showing the Lua error until ASK is updated or removed."
+        }
+    }
+}
+if ($AskChanged) { $Found = Scan-Ours }
 
 # =============================================================================
 # Main menu
