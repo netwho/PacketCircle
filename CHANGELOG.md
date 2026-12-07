@@ -2,6 +2,17 @@
 
 All notable changes to PacketCircle will be documented in this file.
 
+## [0.6.2] - 2026-12-07 — macOS 14.4 fix
+
+### Fixed
+- **macOS:** the v0.6.1 binaries required macOS 26, so on macOS 14 and 15 Wireshark did not load
+  PacketCircle. The v0.6.2 binaries (Wireshark 4.6 and 5.0, Intel + Apple Silicon) need macOS 14.4,
+  the same as Wireshark 4.6 and 5.0 themselves.
+
+### Changed
+- Rebuilt for all platforms with the version set to 0.6.2; no functional changes from v0.6.1.
+- INSTALLATION.md lists macOS 14.4 (Sonoma) as the minimum.
+
 ## [0.6.1] - 2026-12-05 — Native-style Circle view
 
 ### Native-style Circle view (backport from the native app)

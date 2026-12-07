@@ -24,7 +24,7 @@
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PLUGIN_NAME="packetcircle.so"
-LATEST_VERSION="0.6.1"
+LATEST_VERSION="0.6.2"
 LEGACY_VERSION="0.4.7"
 PREFS_DIR="$HOME/.PacketCircle"
 SETTINGS_FILE="$PREFS_DIR/settings.ini"

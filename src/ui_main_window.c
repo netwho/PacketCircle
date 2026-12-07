@@ -99,7 +99,7 @@
 extern "C" void* extract_capture_file(capture_file *cf, void *user_data);
 
 /* ── Plugin version — single source of truth ───────────────────────────── */
-static constexpr char PC_VERSION[] = "v.0.6.1";
+static constexpr char PC_VERSION[] = "v.0.6.2";
 
 /* ------------------------------------------------------------------ */
 /* Theme detection: uses the same logic as Wireshark's ColorUtils::   */
