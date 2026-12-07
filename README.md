@@ -146,21 +146,19 @@ This makes it easy to spot rogue APs, unassociated clients, and management-frame
 
 ## Download & Install
 
-### Option A — Download the installer package (macOS and Windows)
+### Option A — Download the zip for your platform
 
-**[⬇ Download installer.zip](https://github.com/netwho/PacketCircle/raw/main/installer.zip)** — contains macOS and Windows installers
+Each zip holds the installer and the plugin builds for that platform. No git or account needed.
 
-> **Linux users:** the zip does not include the Linux binaries (too large). Use **Option B** (git clone) instead — it's the preferred path for Linux anyway.
+| Platform | Download | Then |
+|---|---|---|
+| **macOS** (Apple Silicon + Intel) | **[⬇ PacketCircle-v0.6.1-macOS-universal.zip](https://github.com/netwho/PacketCircle/raw/main/downloads/PacketCircle-v0.6.1-macOS-universal.zip)** | in Terminal, in the unzipped folder: `./install.sh` |
+| **Linux** x86_64 | **[⬇ PacketCircle-v0.6.1-Linux-x86_64.zip](https://github.com/netwho/PacketCircle/raw/main/downloads/PacketCircle-v0.6.1-Linux-x86_64.zip)** | in the unzipped folder: `./install.sh` |
+| **Windows** x64 | **[⬇ PacketCircle-v0.6.1-Windows-x86_64.zip](https://github.com/netwho/PacketCircle/raw/main/downloads/PacketCircle-v0.6.1-Windows-x86_64.zip)** | double-click `install.bat` in the unzipped folder |
 
-1. Download `installer.zip` and unzip it — you get an `installer/` folder with both versions
-2. Open a terminal (macOS) or Command Prompt (Windows) and run the installer for your platform:
+If `./install.sh` is refused, run `bash install.sh`. The installer detects your Wireshark version and installs the matching build.
 
-| Platform | Steps |
-|---|---|
-| **macOS** | `cd installer/macos-universal` → `chmod +x install.sh` → `./install.sh` |
-| **Windows** | Open Command Prompt → `cd /d installer\windows-x86_64` → `install.bat` |
-
-### Option B — Clone the repository (all platforms, recommended for Linux)
+### Option B — Clone the repository (all platforms)
 
 ```bash
 git clone https://github.com/netwho/PacketCircle.git

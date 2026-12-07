@@ -8,11 +8,11 @@ Get up and running in under 5 minutes.
 
 ## Step 1 — Get the installer & install
 
-**No git?** **[⬇ Download installer.zip](https://github.com/netwho/PacketCircle/raw/main/installer.zip)** — unzip it and you have the `installer/` folder ready to go. No account needed.
+**No git?** Download the zip for your platform: **[⬇ macOS](https://github.com/netwho/PacketCircle/raw/main/downloads/PacketCircle-v0.6.1-macOS-universal.zip)** · **[⬇ Linux](https://github.com/netwho/PacketCircle/raw/main/downloads/PacketCircle-v0.6.1-Linux-x86_64.zip)** · **[⬇ Windows](https://github.com/netwho/PacketCircle/raw/main/downloads/PacketCircle-v0.6.1-Windows-x86_64.zip)** — unzip it and run the installer inside. No account needed.
 
 **git users:** `git clone https://github.com/netwho/PacketCircle.git`
 
-Then run the installer for your platform and follow the prompts. Always choose **v.0.5.4** (latest). v.0.4.7 is the last v0.4.x release.
+Then run the installer for your platform and follow the prompts. Always choose **v.0.6.1** (latest). v.0.4.7 is the last v0.4.x release.
 
 | Platform | From the `installer/` folder |
 |---|---|

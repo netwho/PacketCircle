@@ -6,19 +6,17 @@ Everything you need to install, update, or remove PacketCircle on any supported 
 
 ## Getting the Files
 
-### No git? Download the zip (macOS and Windows)
+### No git? Download the zip for your platform
 
-**[⬇ Download installer.zip](https://github.com/netwho/PacketCircle/raw/main/installer.zip)** — contains macOS and Windows installers only
+| Platform | Download | Then |
+|---|---|---|
+| **macOS** (Apple Silicon + Intel) | **[⬇ PacketCircle-v0.6.1-macOS-universal.zip](https://github.com/netwho/PacketCircle/raw/main/downloads/PacketCircle-v0.6.1-macOS-universal.zip)** | in Terminal, in the unzipped folder: `./install.sh` |
+| **Linux** x86_64 | **[⬇ PacketCircle-v0.6.1-Linux-x86_64.zip](https://github.com/netwho/PacketCircle/raw/main/downloads/PacketCircle-v0.6.1-Linux-x86_64.zip)** | in the unzipped folder: `./install.sh` |
+| **Windows** x64 | **[⬇ PacketCircle-v0.6.1-Windows-x86_64.zip](https://github.com/netwho/PacketCircle/raw/main/downloads/PacketCircle-v0.6.1-Windows-x86_64.zip)** | double-click `install.bat` in the unzipped folder |
 
-> **Linux users:** the zip does not include Linux binaries (too large to distribute this way). Use git clone below — it is the preferred path for Linux.
+Each zip unpacks to one folder with the installer script(s), the current release (v.0.6.1), the legacy v.0.4.7 and a README.txt. No account, no git needed. The platform sections below explain the installer.
 
-1. Click the link above and save `installer.zip`
-2. Unzip it — you get an `installer/` folder containing macOS and Windows installers for both plugin versions
-3. Jump to the section for your platform below and run the installer from there
-
-> The zip includes installer scripts, macOS and Windows binaries, and troubleshooting tools. No account, no git needed to download it.
-
-### git users (all platforms — required for Linux)
+### git users (all platforms)
 
 ```bash
 git clone https://github.com/netwho/PacketCircle.git
