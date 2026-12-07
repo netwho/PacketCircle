@@ -2,450 +2,393 @@
 # PacketCircle Installer for Windows (x86_64)
 # =============================================================================
 #
-# Supports:
-#   - Installing v.0.5.4 or v.0.4.7 (stable legacy)
-#   - Two flavors: Standard (default) or Experimental (enables Graph View)
-#   - Detecting an already-installed version
-#   - Upgrading, downgrading, and uninstalling
+#   1. Detects Wireshark and its version (4.x loads PacketCircle as an epan
+#      plugin, 5.x as a UI plugin).
+#   2. Lists every plugin of ours it finds (PacketCircle, WS-PluginManager,
+#      PacketSanitizer Pro, PacketReporter Pro and our Lua plugins) in all
+#      Wireshark version folders, and offers to remove any or all of them.
+#   3. Installs / upgrades PacketCircle for the detected Wireshark version, or
+#      uninstalls it (optionally with its saved preferences in %USERPROFILE%\.PacketCircle).
 #
-# Plugin directory:
-#   Personal:  %APPDATA%\Wireshark\plugins\<version>\epan\
-#   System:    C:\Program Files\Wireshark\plugins\<version>\epan\
+# Plugin folders:
+#   Personal: %APPDATA%\Wireshark\plugins\<4.6>\epan\    Wireshark 4.x
+#             %APPDATA%\Wireshark\plugins\<5.0>\ui\      Wireshark 5.x
+#   System:   C:\Program Files\Wireshark\plugins\<ver>\{epan,ui}\   (needs admin)
 #
-# Settings file (for Experimental opt-in):
-#   %USERPROFILE%\.PacketCircle\settings.ini
+# Binaries per release folder (v.X.Y.Z\):
+#   packetcircle.dll        Wireshark 4.6.x
+#   packetcircle-ws50.dll   Wireshark 5.0.x (from v.0.6.1 on)
 #
-# Usage:
-#   Run install.bat   (recommended — keeps the window open)
-#   or: .\install.ps1
+# Usage:  install.bat   (or: powershell -ExecutionPolicy Bypass -File install.ps1)
+#   -WiresharkVersion 5.0.0 / -WiresharkDir <folder> override the detection.
 # =============================================================================
-
+param(
+    [string] $WiresharkVersion = "",
+    [string] $WiresharkDir = ""
+)
 $ErrorActionPreference = "Stop"
 
-$ScriptDir      = Split-Path -Parent $MyInvocation.MyCommand.Path
-$PluginName     = "packetcircle.dll"
-$LatestVersion  = "0.5.4"
-$LegacyVersion  = "0.4.7"
+$ScriptDir     = Split-Path -Parent $MyInvocation.MyCommand.Path
+$PluginName    = "packetcircle.dll"
+$LatestVersion = "0.6.1"
+$LegacyVersion = "0.4.7"
+$PrefsDir      = Join-Path $env:USERPROFILE ".PacketCircle"
+$SettingsFile  = Join-Path $PrefsDir "settings.ini"
+
+function Pause-Exit($code) { Read-Host "Press Enter to exit" | Out-Null; exit $code }
+function Ask($prompt, $default) {
+    $r = Read-Host $prompt
+    if ([string]::IsNullOrWhiteSpace($r)) { return $default }
+    return $r.Trim()
+}
+function YesNo($prompt, $default) { (Ask $prompt $default) -match '^(y|yes)$' }
+function Pretty($p) {
+    foreach ($pair in @(@($env:APPDATA, '%APPDATA%'), @($env:LOCALAPPDATA, '%LOCALAPPDATA%'), @($env:USERPROFILE, '%USERPROFILE%'))) {
+        if ($pair[0] -and $p.StartsWith($pair[0], [StringComparison]::OrdinalIgnoreCase)) { return $pair[1] + $p.Substring($pair[0].Length) }
+    }
+    return $p
+}
 
 Write-Host ""
 Write-Host "===========================================================" -ForegroundColor Cyan
-Write-Host "      PacketCircle Installer for Windows                   " -ForegroundColor Cyan
-Write-Host "      x86_64 (64-bit Intel/AMD)                            " -ForegroundColor Cyan
-Write-Host "      Available: v.0.5.4 (latest), v.0.4.7" -ForegroundColor Cyan
+Write-Host "   PacketCircle Installer for Windows (x86_64)" -ForegroundColor Cyan
+Write-Host "   Available: v.$LatestVersion (latest), v.$LegacyVersion" -ForegroundColor Cyan
 Write-Host "===========================================================" -ForegroundColor Cyan
 Write-Host ""
 
-# --- Warn if launched directly (e.g. double-click) ---
-$parentProcess = (Get-CimInstance Win32_Process -Filter "ProcessId=$PID" -ErrorAction SilentlyContinue).ParentProcessId
-$parentName    = (Get-Process -Id $parentProcess -ErrorAction SilentlyContinue).ProcessName
-if ($parentName -notmatch '^(cmd|powershell|pwsh|WindowsTerminal)$') {
-    Write-Host "  !! IMPORTANT: Run this installer from a Command Prompt window !!" -ForegroundColor Red
-    Write-Host "     If you double-clicked this file you may miss interactive"      -ForegroundColor Yellow
-    Write-Host "     prompts and the window may close before you can read them."    -ForegroundColor Yellow
-    Write-Host ""
-    Write-Host "     How to run correctly:"                                          -ForegroundColor White
-    Write-Host "       1. Open Command Prompt  (search: cmd)"                       -ForegroundColor White
-    Write-Host "       2. cd /d `"$ScriptDir`""                                     -ForegroundColor White
-    Write-Host "       3. install.bat"                                               -ForegroundColor White
-    Write-Host ""
-    Write-Host "     Continuing anyway in 5 seconds..." -ForegroundColor Yellow
-    Start-Sleep -Seconds 5
-    Write-Host ""
-}
+# --- double-click warning: prompts may scroll away when not started from a console ---
+try {
+    $parentId   = (Get-CimInstance Win32_Process -Filter "ProcessId=$PID" -ErrorAction SilentlyContinue).ParentProcessId
+    $parentName = (Get-Process -Id $parentId -ErrorAction SilentlyContinue).ProcessName
+    if ($parentName -and $parentName -notmatch '^(cmd|powershell|pwsh|WindowsTerminal|explorer)$') {
+        Write-Host "  Tip: run install.bat from a Command Prompt so you can scroll back." -ForegroundColor Yellow
+    }
+} catch {}
 
 # =============================================================================
-# PREREQUISITES CHECK
+# Wireshark
 # =============================================================================
-Write-Host "Checking prerequisites..." -ForegroundColor White
-Write-Host ""
-
-# --- OS Detection ---
-$osBuild = [System.Environment]::OSVersion.Version.Build
-$osName  = if ($osBuild -ge 22000) { "Windows 11" } elseif ($osBuild -ge 10240) { "Windows 10" } else { "Windows (older)" }
-$osArch  = if ([System.Environment]::Is64BitOperatingSystem) { "x86_64 (64-bit)" } else { "x86 (32-bit)" }
-Write-Host "  OS              : " -NoNewline; Write-Host "$osName  build $osBuild  $osArch" -ForegroundColor Cyan
-if (-not [System.Environment]::Is64BitOperatingSystem) {
-    Write-Host "  [WARN] This installer is for 64-bit Windows only." -ForegroundColor Red
-}
-
-# --- VC++ Runtime ---
-$vcFound   = $false
-$vcVersion = $null
-foreach ($kp in @(
-    "HKLM:\SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\X64",
-    "HKLM:\SOFTWARE\WOW6432Node\Microsoft\VisualStudio\14.0\VC\Runtimes\X64"
-)) {
-    if (Test-Path $kp) {
-        try {
-            $vcVersion = (Get-ItemProperty $kp -ErrorAction SilentlyContinue).Version
-            if ($vcVersion) { $vcFound = $true; break }
-        } catch {}
-    }
-}
-if ($vcFound) {
-    Write-Host "  VC++ 2022 x64   : " -NoNewline; Write-Host "[FOUND] $vcVersion" -ForegroundColor Green
-} else {
-    Write-Host "  VC++ 2022 x64   : " -NoNewline; Write-Host "[NOT FOUND] Required for PacketCircle to load" -ForegroundColor Red
-    Write-Host "                    Install from: https://aka.ms/vs/17/release/vc_redist.x64.exe" -ForegroundColor Yellow
-}
-
-# --- Verify plugin binaries ---
-Write-Host ""
-Write-Host "  Plugin binaries in this installer:"
-$v052Ok = $true
-$v047Ok = $true
-foreach ($ver in @("v.$LatestVersion", "v.$LegacyVersion")) {
-    $path = Join-Path $ScriptDir "$ver\$PluginName"
-    if (Test-Path $path) {
-        $sz = [math]::Round((Get-Item $path).Length / 1KB)
-        Write-Host "    $ver\$PluginName : " -NoNewline; Write-Host "[FOUND]  ($sz KB)" -ForegroundColor Green
-    } else {
-        Write-Host "    $ver\$PluginName : " -NoNewline; Write-Host "[MISSING]" -ForegroundColor Yellow
-        if ($ver -eq "v.$LatestVersion") { $v052Ok = $false }
-        if ($ver -eq "v.$LegacyVersion") { $v047Ok = $false }
-    }
-}
-if (-not $v052Ok -and -not $v047Ok) {
-    Write-Host ""
-    Write-Host "  Error: No plugin binaries found in this installer package." -ForegroundColor Red
-    Read-Host "  Press Enter to exit"; exit 1
-}
-
-# --- Detect Wireshark ---
-Write-Host ""
-Write-Host "  Searching for Wireshark:"
-$WsVersion     = $null
 $WiresharkPath = $null
-
-foreach ($path in @(
-    "$env:ProgramFiles\Wireshark",
-    "${env:ProgramFiles(x86)}\Wireshark",
-    "$env:LOCALAPPDATA\Programs\Wireshark"
-)) {
-    if (Test-Path "$path\Wireshark.exe") {
-        Write-Host "    $path\Wireshark.exe : " -NoNewline; Write-Host "[FOUND]" -ForegroundColor Green
-        $WiresharkPath = $path; break
-    } else {
-        Write-Host "    $path\Wireshark.exe : " -NoNewline; Write-Host "[not found]" -ForegroundColor DarkGray
-    }
+$candidates = @($WiresharkDir, "$env:ProgramFiles\Wireshark", "${env:ProgramFiles(x86)}\Wireshark", "$env:LOCALAPPDATA\Programs\Wireshark") | Where-Object { $_ }
+foreach ($p in $candidates) {
+    if (Test-Path (Join-Path $p "Wireshark.exe")) { $WiresharkPath = $p; break }
 }
-
-if ($WiresharkPath) {
+$WsVersion = $WiresharkVersion
+if (-not $WsVersion -and $WiresharkPath) {
     try {
-        $vi = (Get-Item "$WiresharkPath\Wireshark.exe").VersionInfo
+        $vi = (Get-Item (Join-Path $WiresharkPath "Wireshark.exe")).VersionInfo
         $WsVersion = "$($vi.FileMajorPart).$($vi.FileMinorPart).$($vi.FileBuildPart)"
-        Write-Host "    Version from EXE metadata: " -NoNewline; Write-Host $WsVersion -ForegroundColor Cyan
     } catch {}
 }
-
 if (-not $WsVersion) {
-    $ts = Get-Command "tshark" -ErrorAction SilentlyContinue
-    if ($ts) {
-        try {
-            $out = & tshark --version 2>&1 | Select-Object -First 1
-            if ($out -match '(\d+\.\d+\.\d+)') { $WsVersion = $Matches[1] }
-        } catch {}
-    }
-}
-
-if (-not $WsVersion -and $WiresharkPath) {
-    $tsharkExe = "$WiresharkPath\tshark.exe"
-    if (Test-Path $tsharkExe) {
-        try {
-            $out = & $tsharkExe --version 2>&1 | Select-Object -First 1
-            if ($out -match '(\d+\.\d+\.\d+)') { $WsVersion = $Matches[1] }
-        } catch {}
-    }
-}
-
-if (-not $WsVersion) {
-    Write-Host ""
-    Write-Host "  [WARN] Could not detect Wireshark version automatically." -ForegroundColor Yellow
-    $inp = Read-Host "  Enter Wireshark major.minor version (e.g., 4.6)"
-    $WsVersion = "$inp.0"
-}
-
-$WsMajor      = $WsVersion.Split('.')[0]
-$WsMinor      = $WsVersion.Split('.')[1]
-$PluginPathId = "$WsMajor.$WsMinor"
-
-# --- Determine plugin directory ---
-Write-Host ""
-Write-Host "  Searching for plugin directory:"
-$foundPathId = $null
-$searchBases = @(
-    $(if ($WiresharkPath) { "$WiresharkPath\plugins" } else { $null }),
-    "$env:APPDATA\Wireshark\plugins",
-    "$env:LOCALAPPDATA\Wireshark\plugins"
-) | Where-Object { $_ }
-
-foreach ($base in $searchBases) {
-    if (Test-Path $base) {
-        foreach ($d in (Get-ChildItem $base -Directory -ErrorAction SilentlyContinue)) {
-            $match = $d.Name -match "^$WsMajor[\.\-]$WsMinor$"
-            $color = if ($match) { "Green" } else { "DarkGray" }
-            Write-Host "    $base\$($d.Name)  $(if ($match) {'[MATCH]'} else {''})" -ForegroundColor $color
-            if ($match -and -not $foundPathId) { $foundPathId = $d.Name }
+    foreach ($ts in @((Get-Command tshark -ErrorAction SilentlyContinue).Source, $(if ($WiresharkPath) { Join-Path $WiresharkPath "tshark.exe" }))) {
+        if ($ts -and (Test-Path $ts)) {
+            $out = & $ts --version 2>&1 | Select-Object -First 1
+            if ("$out" -match '(\d+\.\d+\.\d+)') { $WsVersion = $Matches[1]; break }
         }
     }
 }
+if (-not $WsVersion) {
+    Write-Host "Could not detect the Wireshark version." -ForegroundColor Yellow
+    $WsVersion = (Ask "Enter Wireshark major.minor version (e.g. 4.6 or 5.0)" "") + ".0"
+}
+if ($WsVersion -notmatch '^(\d+)\.(\d+)') { Write-Host "Invalid Wireshark version '$WsVersion'." -ForegroundColor Red; Pause-Exit 1 }
+$WsMajor = [int]$Matches[1]; $WsMinor = [int]$Matches[2]
+Write-Host "[OK] Wireshark $WsVersion" -ForegroundColor Green -NoNewline
+if ($WiresharkPath) { Write-Host "  ($WiresharkPath)" } else { Write-Host "" }
 
-if ($foundPathId) {
-    $PluginPathId = $foundPathId
-    Write-Host "    => Using plugin path ID: " -NoNewline; Write-Host $PluginPathId -ForegroundColor Cyan
-} else {
-    Write-Host "    => No existing version directory found; will use default: " -NoNewline
-    Write-Host $PluginPathId -ForegroundColor Yellow
+if ($WsMajor -ge 5) { $PluginType = "ui";   $SourceBinary = "packetcircle-ws50.dll" }
+else                { $PluginType = "epan"; $SourceBinary = "packetcircle.dll" }
+
+$PluginPathId = "$WsMajor.$WsMinor"
+foreach ($base in @($(if ($WiresharkPath) { Join-Path $WiresharkPath "plugins" }), "$env:APPDATA\Wireshark\plugins") | Where-Object { $_ }) {
+    if (-not (Test-Path $base)) { continue }
+    $d = Get-ChildItem $base -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -match "^$WsMajor[\.\-]$WsMinor$" } | Select-Object -First 1
+    if ($d) { $PluginPathId = $d.Name; break }
+}
+$PersonalPluginDir = Join-Path $env:APPDATA "Wireshark\plugins\$PluginPathId\$PluginType"
+$SystemPluginDir   = if ($WiresharkPath) { Join-Path $WiresharkPath "plugins\$PluginPathId\$PluginType" } else { $null }
+Write-Host "     Plugin type " -NoNewline; Write-Host $PluginType -ForegroundColor Cyan -NoNewline
+Write-Host ", folder " -NoNewline; Write-Host (Pretty $PersonalPluginDir) -ForegroundColor Cyan
+
+# VC++ runtime
+$vcVersion = $null
+foreach ($kp in @("HKLM:\SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\X64", "HKLM:\SOFTWARE\WOW6432Node\Microsoft\VisualStudio\14.0\VC\Runtimes\X64")) {
+    try { if (Test-Path $kp) { $vcVersion = (Get-ItemProperty $kp -ErrorAction SilentlyContinue).Version; if ($vcVersion) { break } } } catch {}
+}
+if (-not $vcVersion) {
+    Write-Host "[!!] Visual C++ 2015-2022 x64 runtime not found; PacketCircle needs it:" -ForegroundColor Yellow
+    Write-Host "     https://aka.ms/vs/17/release/vc_redist.x64.exe" -ForegroundColor Yellow
 }
 
-$PersonalPluginDir = "$env:APPDATA\Wireshark\plugins\$PluginPathId\epan"
-$SystemPluginDir   = if ($WiresharkPath) { "$WiresharkPath\plugins\$PluginPathId\epan" } else { $null }
+# =============================================================================
+# Our plugins already on this PC
+# =============================================================================
+$ScanRoots = @("$env:APPDATA\Wireshark\plugins", "$env:LOCALAPPDATA\Wireshark\plugins")
+if ($WiresharkPath) { $ScanRoots += (Join-Path $WiresharkPath "plugins") }
 
-# --- Detect currently installed version ---
-Write-Host ""
-Write-Host "  Checking for existing PacketCircle installation:"
-$InstalledVersion = $null
-$InstalledPath    = $null
+function Get-Product($name) {
+    switch -Regex ($name.ToLower()) {
+        '^packetcircle.*\.dll'        { return "PacketCircle" }
+        '^ws_pluginmgr.*\.dll'        { return "WS-PluginManager" }
+        '^packetsanitizer.*\.dll'     { return "PacketSanitizer Pro" }
+        '^packetreporterpro.*\.dll'   { return "PacketReporter Pro" }
+        '^packet_reporter\.lua'       { return "PacketReporter (Lua)" }
+        '^wifi_reporter\.lua'         { return "Wi-Fi Reporter (Lua)" }
+        '^comm_matrix.*\.lua'         { return "Communication Matrix (Lua)" }
+        '^wireshark_reporter.*\.lua'  { return "Wireshark Reporter (Lua)" }
+        '^vulners_correlator.*\.lua'  { return "Vulners Correlator (Lua)" }
+        '^packetsanitizer.*\.lua'     { return "PacketSanitizer (Lua)" }
+    }
+    return $null
+}
 
-foreach ($dir in (@($PersonalPluginDir, "$env:LOCALAPPDATA\Wireshark\plugins\$PluginPathId\epan", $SystemPluginDir) | Where-Object { $_ })) {
-    $candidate = "$dir\$PluginName"
-    if (Test-Path $candidate) {
-        Write-Host "    $candidate : " -NoNewline; Write-Host "[FOUND]" -ForegroundColor Green
-        $InstalledPath = $candidate
-        try {
-            $bytes = [System.IO.File]::ReadAllBytes($InstalledPath)
-            $text  = [System.Text.Encoding]::ASCII.GetString($bytes)
-            # Anchor on the standalone "v.N.N.N" token (v0.5.x stores "PacketCircle"
-            # and the version as separate literals; v0.4.x had them contiguous).
-            if ($text -match 'v\.(\d+\.\d+\.\d+)') {
-                $InstalledVersion = $Matches[1]
-                Write-Host "    Embedded version: " -NoNewline; Write-Host "v.$InstalledVersion" -ForegroundColor Cyan
+function Scan-Ours {
+    $found = @()
+    $seen = @{}
+    foreach ($root in $ScanRoots) {
+        if (-not (Test-Path $root)) { continue }
+        foreach ($f in (Get-ChildItem $root -Recurse -Depth 3 -File -ErrorAction SilentlyContinue | Sort-Object FullName)) {
+            $prod = Get-Product $f.Name
+            if (-not $prod -or $seen.ContainsKey($f.FullName.ToLower())) { continue }
+            $seen[$f.FullName.ToLower()] = $true
+            $lname = $f.Name.ToLower()
+            $kind  = if ($lname -match '\.lua') { "lua" } else { "bin" }
+            $rel   = $f.FullName.Substring($root.Length)
+            $vd    = ($rel -split '[\\/]' | Where-Object { $_ -match '^\d+[\.\-]\d+$' } | Select-Object -Last 1)
+            $note  = ""
+            if ($lname -notmatch '\.(dll|lua)$') {
+                $note = "inactive copy ($($f.Extension.TrimStart('.'))), not loaded"
+            } elseif ($kind -eq "lua") {
+                $note = "Lua, works with every Wireshark version"
+            } else {
+                $vmaj = $null; $vmin = $null
+                if ($vd -match '^(\d+)[\.\-](\d+)$') { $vmaj = [int]$Matches[1]; $vmin = [int]$Matches[2] }
+                if ($vd -and ($vmaj -ne $WsMajor -or $vmin -ne $WsMinor)) {
+                    $note = "for Wireshark $vmaj.$vmin, not loaded by your $WsMajor.$WsMinor"
+                } elseif ($prod -eq "PacketCircle" -and $WsMajor -ge 5 -and $rel -match '[\\/]epan[\\/]') {
+                    $note = "wrong folder: Wireshark 5 fails to load it from epan\"
+                } elseif ($prod -eq "PacketCircle" -and $WsMajor -lt 5 -and $rel -match '[\\/]ui[\\/]') {
+                    $note = "wrong folder: Wireshark 4 does not load it from ui\"
+                } else {
+                    $note = "loaded by your Wireshark"
+                }
+                if ($prod -eq "PacketCircle") {
+                    try {
+                        $text = [System.Text.Encoding]::ASCII.GetString([System.IO.File]::ReadAllBytes($f.FullName))
+                        if ($text -match 'v\.(\d+\.\d+\.\d+)') { $note = "v.$($Matches[1]), $note" }
+                    } catch {}
+                }
             }
-        } catch {}
-        break
-    } else {
-        Write-Host "    $candidate : " -NoNewline; Write-Host "[not found]" -ForegroundColor DarkGray
+            $found += [pscustomobject]@{ Path = $f.FullName; Product = $prod; Kind = $kind; Note = $note }
+        }
+    }
+    return ,$found
+}
+
+function Show-Found($list) {
+    if ($list.Count -eq 0) { Write-Host "  none found" -ForegroundColor DarkGray; return }
+    for ($i = 0; $i -lt $list.Count; $i++) {
+        $e = $list[$i]
+        $col = "Gray"
+        if ($e.Note -match 'wrong folder') { $col = "Red" } elseif ($e.Note -match 'not loaded') { $col = "DarkGray" } elseif ($e.Note -match 'loaded by') { $col = "Green" }
+        Write-Host ("  {0,2}) {1,-28} {2}" -f ($i + 1), $e.Product, (Pretty $e.Path))
+        Write-Host ("      {0}" -f $e.Note) -ForegroundColor $col
     }
 }
-if (-not $InstalledPath) {
-    Write-Host "    No existing installation found." -ForegroundColor DarkGray
+
+function Remove-PluginFile($path) {
+    try { Remove-Item -LiteralPath $path -Force -ErrorAction Stop; return $true }
+    catch {
+        Write-Host "  Could not remove $path ($($_.Exception.Message.Trim()))." -ForegroundColor Red
+        if ($path -like "$env:ProgramFiles*") { Write-Host "  Files under Program Files need an installer started as administrator." -ForegroundColor Yellow }
+        return $false
+    }
 }
 
-# --- Summary ---
 Write-Host ""
-Write-Host "-----------------------------------------------------------" -ForegroundColor DarkGray
-Write-Host "  Prerequisites Summary" -ForegroundColor White
-Write-Host "-----------------------------------------------------------" -ForegroundColor DarkGray
-Write-Host "  OS              : $osName  build $osBuild  $osArch"
-Write-Host "  VC++ 2022 x64   : " -NoNewline
-if ($vcFound) { Write-Host "OK ($vcVersion)" -ForegroundColor Green } else { Write-Host "NOT FOUND  (required)" -ForegroundColor Red }
-Write-Host "  Wireshark       : " -NoNewline
-if ($WiresharkPath) { Write-Host "Found at $WiresharkPath" -ForegroundColor Green } else { Write-Host "Not found in standard locations" -ForegroundColor Yellow }
-Write-Host "  Wireshark ver   : " -NoNewline; Write-Host "$WsVersion  (plugin API: $PluginPathId)" -ForegroundColor Cyan
-Write-Host "  v.0.5.4 binary  : " -NoNewline
-if ($v052Ok) { Write-Host "present" -ForegroundColor Green } else { Write-Host "not available in this package" -ForegroundColor Yellow }
-Write-Host "  v.0.4.7 binary  : " -NoNewline
-if ($v047Ok) { Write-Host "present" -ForegroundColor Green } else { Write-Host "not available in this package" -ForegroundColor Yellow }
-Write-Host "  Installed now   : " -NoNewline
-if ($InstalledVersion) { Write-Host "v.$InstalledVersion  at $InstalledPath" -ForegroundColor Cyan } else { Write-Host "None" -ForegroundColor DarkGray }
-Write-Host "-----------------------------------------------------------" -ForegroundColor DarkGray
+Write-Host "Our plugins found on this PC:" -ForegroundColor White
+$Found = Scan-Ours
+Show-Found $Found
 
-# --- Main menu ---
+if ($Found.Count -gt 0) {
+    Write-Host ""
+    Write-Host "Remove any of them?"
+    Write-Host "  numbers (e.g. 1 3), b = all binary plugins, a = all, Enter = keep all"
+    $sel = Ask "Remove" ""
+    $idx = @()
+    switch -Regex ($sel) {
+        '^[aA]$' { $idx = 0..($Found.Count - 1) }
+        '^[bB]$' { $idx = @(0..($Found.Count - 1) | Where-Object { $Found[$_].Kind -eq "bin" }) }
+        default {
+            foreach ($t in ($sel -split '[\s,]+' | Where-Object { $_ })) {
+                if ($t -match '^\d+$' -and [int]$t -ge 1 -and [int]$t -le $Found.Count) { $idx += ([int]$t - 1) }
+                else { Write-Host "  ignored '$t'" -ForegroundColor Yellow }
+            }
+        }
+    }
+    if ($idx.Count -gt 0) {
+        foreach ($i in $idx) {
+            if (Remove-PluginFile $Found[$i].Path) { Write-Host "  [OK] removed $(Pretty $Found[$i].Path)" -ForegroundColor Green }
+        }
+        $Found = Scan-Ours
+    }
+}
+
+# =============================================================================
+# Main menu
+# =============================================================================
+$PcFiles = @($Found | Where-Object { $_.Product -eq "PacketCircle" -and $_.Kind -eq "bin" })
 Write-Host ""
 Write-Host "What would you like to do?"
 Write-Host ""
-Write-Host "  i) Install / upgrade / downgrade" -ForegroundColor Green
-Write-Host "  u) Uninstall"                      -ForegroundColor Red
-Write-Host "  q) Quit"                            -ForegroundColor Yellow
+Write-Host "  i) Install / upgrade PacketCircle for Wireshark $WsMajor.$WsMinor" -ForegroundColor Green
+if ($PcFiles.Count -gt 0) { Write-Host "  u) Uninstall PacketCircle (all copies, optionally its preferences)" -ForegroundColor Red }
+Write-Host "  q) Quit" -ForegroundColor Yellow
 Write-Host ""
-$action = Read-Host "Choice [i]"
-if (-not $action) { $action = "i" }
+$action = (Ask "Choice [i]" "i").ToLower()
 
-switch ($action.ToLower()) {
-    "u" {
-        if (-not $InstalledPath) {
-            Write-Host "`nPacketCircle is not currently installed." -ForegroundColor Yellow
-            Read-Host "Press Enter to exit"; exit 0
-        }
-        Write-Host "`nRemove: $InstalledPath" -ForegroundColor Cyan
-        $confirm = Read-Host "Confirm uninstall? [y/N]"
-        if ($confirm -eq "y" -or $confirm -eq "Y") {
-            Remove-Item $InstalledPath -Force
-            Write-Host "`nPacketCircle v.$InstalledVersion uninstalled successfully." -ForegroundColor Green
-        } else {
-            Write-Host "Uninstall cancelled."
-        }
-        Read-Host "Press Enter to exit"; exit 0
+if ($action -eq "q") { Write-Host "Bye."; Pause-Exit 0 }
+if ($action -eq "u") {
+    if ($PcFiles.Count -eq 0) { Write-Host "PacketCircle is not installed." -ForegroundColor Yellow; Pause-Exit 0 }
+    Write-Host ""
+    Write-Host "PacketCircle files to remove:"
+    $PcFiles | ForEach-Object { Write-Host "  $(Pretty $_.Path)" }
+    if (-not (YesNo "Remove them? [y/N]" "N")) { Write-Host "Uninstall cancelled."; Pause-Exit 0 }
+    $n = 0
+    foreach ($e in $PcFiles) { if (Remove-PluginFile $e.Path) { $n++ } }
+    Write-Host "[OK] Removed $n PacketCircle file(s)." -ForegroundColor Green
+    if (Test-Path $PrefsDir) {
+        Write-Host ""
+        Write-Host "Saved preferences: $(Pretty $PrefsDir)"
+        Write-Host "  (window layout, thresholds, report configuration, Graph View opt-in)"
+        if (YesNo "Delete the saved preferences too? [y/N]" "N") {
+            Remove-Item -LiteralPath $PrefsDir -Recurse -Force
+            Write-Host "[OK] Preferences deleted." -ForegroundColor Green
+        } else { Write-Host "  Preferences kept." }
     }
-    "q" { Write-Host "Bye."; Read-Host "Press Enter to exit"; exit 0 }
-    { $_ -eq "i" -or $_ -eq "" } { }
-    default { Write-Host "Invalid choice." -ForegroundColor Red; Read-Host "Press Enter to exit"; exit 1 }
+    Write-Host ""
+    Write-Host "PacketCircle uninstalled. Restart Wireshark if it is running." -ForegroundColor Green
+    Pause-Exit 0
 }
+if ($action -ne "i") { Write-Host "Invalid choice." -ForegroundColor Red; Pause-Exit 1 }
 
-# --- Version selection ---
-Write-Host ""
-Write-Host "Select version to install:"
-Write-Host ""
+# =============================================================================
+# Install
+# =============================================================================
+$InstalledVersion = $null
+foreach ($e in $PcFiles) { if ($e.Note -match 'loaded by your Wireshark' -and $e.Note -match '(\d+\.\d+\.\d+)') { $InstalledVersion = $Matches[1] } }
 
-if ($InstalledVersion -eq $LatestVersion) {
-    Write-Host "  1) v.$LatestVersion (latest)   - already installed, reinstall"  -ForegroundColor Green
-    Write-Host "  2) v.$LegacyVersion             - downgrade to stable legacy"    -ForegroundColor Yellow
-} elseif ($InstalledVersion -eq $LegacyVersion) {
-    Write-Host "  1) v.$LatestVersion (latest)   - upgrade (recommended)"          -ForegroundColor Green
-    Write-Host "  2) v.$LegacyVersion             - already installed, reinstall"  -ForegroundColor Yellow
-} else {
-    Write-Host "  1) v.$LatestVersion (latest)   - 3-page PDF reports, graph view (opt-in), TCP Window analysis" -ForegroundColor Green
-    Write-Host "  2) v.$LegacyVersion             - stable legacy: table view, protocol info dialogs, Wi-Fi mode" -ForegroundColor Yellow
+$Versions = @($LatestVersion, $LegacyVersion | Where-Object { Test-Path (Join-Path $ScriptDir "v.$_\$SourceBinary") })
+if ($Versions.Count -eq 0) {
+    Write-Host "This installer has no PacketCircle build for Wireshark $WsMajor.$WsMinor ($SourceBinary missing)." -ForegroundColor Red
+    Pause-Exit 1
 }
-
 Write-Host ""
-$verChoice = Read-Host "Choice [1]"
-if (-not $verChoice) { $verChoice = "1" }
-
-$SelectedVersion = $null
-switch ($verChoice) {
-    "1" {
-        if (-not $v052Ok) {
-            Write-Host "v.$LatestVersion binary is not available in this installer." -ForegroundColor Red
-            Read-Host "Press Enter to exit"; exit 1
-        }
-        $SelectedVersion = $LatestVersion
-    }
-    "2" {
-        if (-not $v047Ok) {
-            Write-Host "v.$LegacyVersion binary is not available in this installer." -ForegroundColor Red
-            Read-Host "Press Enter to exit"; exit 1
-        }
-        $SelectedVersion = $LegacyVersion
-        if ($InstalledVersion -ne $LegacyVersion) {
-            Write-Host ""
-            Write-Host "  You chose v.$LegacyVersion (legacy release)." -ForegroundColor Yellow
-            $confirm = Read-Host "  Continue with v.$LegacyVersion? [y/N]"
-            if ($confirm -ne "y" -and $confirm -ne "Y") { Write-Host "Installation cancelled."; Read-Host "Press Enter to exit"; exit 0 }
-        }
-    }
-    default { Write-Host "Invalid choice." -ForegroundColor Red; Read-Host "Press Enter to exit"; exit 1 }
-}
-
-$PluginFile = Join-Path $ScriptDir "v.$SelectedVersion\$PluginName"
-if (-not (Test-Path $PluginFile)) {
-    Write-Host "Error: Binary not found: $PluginFile" -ForegroundColor Red
-    Read-Host "Press Enter to exit"; exit 1
-}
-
-$fileInfo = Get-Item $PluginFile
+Write-Host "Select the version to install:"
 Write-Host ""
-Write-Host "[OK] " -ForegroundColor Green -NoNewline
-Write-Host "Selected: PacketCircle v.$SelectedVersion ($([math]::Round($fileInfo.Length / 1KB)) KB)"
+for ($i = 0; $i -lt $Versions.Count; $i++) {
+    $v = $Versions[$i]
+    $label = if ($v -eq $LatestVersion) { "latest: Wireshark 5.0, native-style circle view, TCP quality score, compare conversations" } else { "legacy: table view, protocol info dialogs, Wi-Fi mode" }
+    if ($v -eq $InstalledVersion) { $label += " (installed, reinstall)" }
+    Write-Host ("  {0}) v.{1}  {2}" -f ($i + 1), $v, $label) -ForegroundColor Green
+}
+if ($WsMajor -ge 5 -and -not (Test-Path (Join-Path $ScriptDir "v.$LegacyVersion\$SourceBinary"))) {
+    Write-Host "  (v.$LegacyVersion has no Wireshark 5 build)" -ForegroundColor DarkGray
+}
+$c = Ask "Choice [1]" "1"
+if ($c -notmatch '^\d+$' -or [int]$c -lt 1 -or [int]$c -gt $Versions.Count) { Write-Host "Invalid choice." -ForegroundColor Red; Pause-Exit 1 }
+$SelectedVersion = $Versions[[int]$c - 1]
+$PluginFile = Join-Path $ScriptDir "v.$SelectedVersion\$SourceBinary"
+Write-Host "[OK] PacketCircle v.$SelectedVersion ($SourceBinary, $([math]::Round((Get-Item $PluginFile).Length / 1KB)) KB)" -ForegroundColor Green
 
-# --- Feature set selection (latest version only) ---
-$EnableExperimental = $false
+$EnableExperimental = $null
 if ($SelectedVersion -eq $LatestVersion) {
     Write-Host ""
     Write-Host "Feature set:"
     Write-Host ""
-    Write-Host "  1) Standard (recommended)" -ForegroundColor Green
-    Write-Host "     Circle view, Table view, Wi-Fi mode, 20+ protocol info dialogs,"
-    Write-Host "     PDF reports, ntopng/Malcolm integration - stable, fully tested"
-    Write-Host ""
-    Write-Host "  2) Experimental - enables Graph View (beta)" -ForegroundColor Cyan
-    Write-Host "     Everything in Standard, plus an interactive node-link topology"
-    Write-Host "     diagram with 8 layouts, TCP Health / Anomaly Score / High Risk"
-    Write-Host "     edge colors, and score breakdowns. Beta quality - may have rough edges."
-    Write-Host ""
-    $featChoice = Read-Host "Choice [1]"
-    if (-not $featChoice) { $featChoice = "1" }
-    switch ($featChoice) {
-        "2" { $EnableExperimental = $true }
-        "1" { $EnableExperimental = $false }
-        default { Write-Host "Invalid choice." -ForegroundColor Red; Read-Host "Press Enter to exit"; exit 1 }
-    }
+    Write-Host "  1) Standard (recommended): Circle view, Table view, Wi-Fi mode, protocol analyses," -ForegroundColor Green
+    Write-Host "     PDF reports, ntopng/Malcolm integration"
+    Write-Host "  2) Experimental: Standard plus Graph View (beta): topology with 8 layouts and" -ForegroundColor Cyan
+    Write-Host "     TCP Quality / Expert Info / Anomaly / High Risk edge colours"
+    switch (Ask "Choice [1]" "1") { "1" { $EnableExperimental = $false } "2" { $EnableExperimental = $true } default { Write-Host "Invalid choice." -ForegroundColor Red; Pause-Exit 1 } }
 }
 
-# --- Choose install location ---
+if (-not (($PluginType -eq "ui" -and "$WsMajor.$WsMinor" -eq "5.0") -or ($PluginType -eq "epan" -and "$WsMajor.$WsMinor" -eq "4.6"))) {
+    Write-Host ""
+    Write-Host "The Windows builds are for Wireshark 4.6.x and 5.0.x; you have $WsVersion." -ForegroundColor Yellow
+    if (-not (YesNo "The plugin may not load. Install anyway? [y/N]" "N")) { Write-Host "Installation cancelled."; Pause-Exit 1 }
+}
+
 Write-Host ""
-Write-Host "Where would you like to install?"
+Write-Host "Where should it go?"
 Write-Host ""
-Write-Host "  1) Personal directory (recommended)" -ForegroundColor White
-Write-Host "     $PersonalPluginDir"               -ForegroundColor Gray
+Write-Host "  1) Personal folder (recommended, survives Wireshark updates)" -ForegroundColor Green
+Write-Host "     $PersonalPluginDir"
 if ($SystemPluginDir) {
-    Write-Host ""
-    Write-Host "  2) System directory (may require admin)" -ForegroundColor White
-    Write-Host "     $SystemPluginDir"                    -ForegroundColor Gray
+    Write-Host "  2) Wireshark program folder (needs admin)" -ForegroundColor Yellow
+    Write-Host "     $SystemPluginDir"
 }
-Write-Host ""
-$locChoice = Read-Host "Choice [1]"
-if (-not $locChoice) { $locChoice = "1" }
-$InstallDir = if ($locChoice -eq "2" -and $SystemPluginDir) { $SystemPluginDir } else { $PersonalPluginDir }
+$InstallDir = if ((Ask "Choice [1]" "1") -eq "2" -and $SystemPluginDir) { $SystemPluginDir } else { $PersonalPluginDir }
+$Target = Join-Path $InstallDir $PluginName
 
-# --- Install binary ---
-Write-Host ""
-Write-Host "Installing to: $InstallDir" -ForegroundColor Cyan
-if (-not (Test-Path $InstallDir)) { New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null }
-Copy-Item $PluginFile "$InstallDir\$PluginName" -Force
-try { Unblock-File "$InstallDir\$PluginName" -ErrorAction SilentlyContinue } catch {}
-
-# --- Write experimental settings if requested ---
-$SettingsFile = "$env:USERPROFILE\.PacketCircle\settings.ini"
-if ($EnableExperimental) {
-    $settingsDir = Split-Path $SettingsFile
-    if (-not (Test-Path $settingsDir)) { New-Item -ItemType Directory -Force -Path $settingsDir | Out-Null }
-
-    # Read existing file, strip old [Beta] section, re-append
-    $existing = @()
-    if (Test-Path $SettingsFile) {
-        $inBeta = $false
-        foreach ($line in (Get-Content $SettingsFile)) {
-            if ($line -match '^\[Beta\]') { $inBeta = $true; continue }
-            if ($inBeta -and $line -match '^\[') { $inBeta = $false }
-            if (-not $inBeta) { $existing += $line }
+# Other PacketCircle copies this Wireshark would also load (or fail on)
+foreach ($e in $PcFiles) {
+    if ($e.Path -ieq $Target) { continue }
+    if ($e.Note -match 'loaded by your Wireshark|wrong folder') {
+        Write-Host ""
+        Write-Host "Another copy for this Wireshark: $(Pretty $e.Path)" -ForegroundColor Yellow
+        Write-Host "  ($($e.Note))"
+        if (YesNo "Remove it so only the new one is loaded? [Y/n]" "Y") {
+            if (Remove-PluginFile $e.Path) { Write-Host "  [OK] removed" -ForegroundColor Green }
         }
     }
-    $existing += ""
-    $existing += "[Beta]"
-    $existing += "EnableGraphView=true"
-    Set-Content -Path $SettingsFile -Value $existing -Encoding UTF8
-    Write-Host "[OK] Experimental Graph View enabled in $SettingsFile" -ForegroundColor Cyan
 }
 
-# --- Verify ---
-if (Test-Path "$InstallDir\$PluginName") {
-    Write-Host ""
-    Write-Host "===========================================================" -ForegroundColor Green
-    Write-Host "      Installation successful!" -ForegroundColor Green
-    Write-Host "===========================================================" -ForegroundColor Green
-    Write-Host ""
-    Write-Host "  Installed:  PacketCircle v.$SelectedVersion" -ForegroundColor Cyan -NoNewline
-    if ($EnableExperimental) { Write-Host "  [Experimental - Graph View enabled]" -ForegroundColor Cyan } else { Write-Host "" }
-    Write-Host "  Location:   $InstallDir\$PluginName"
-    Write-Host ""
-    Write-Host "  Next steps:"
-    Write-Host "  1. Restart Wireshark (if running)"
-    Write-Host "  2. Open a capture or start a live capture"
-    Write-Host "  3. Look for PacketCircle in the Tools menu"
-    if ($EnableExperimental) {
-        Write-Host "  4. The Graph button appears in the PacketCircle toolbar"
-    }
-    Write-Host ""
-
-    if (-not $vcFound) {
-        Write-Host "  [WARN] VC++ 2022 Redistributable (x64) was not detected." -ForegroundColor Red
-        Write-Host "         If PacketCircle fails to load, install it from:"    -ForegroundColor Yellow
-        Write-Host "         https://aka.ms/vs/17/release/vc_redist.x64.exe"     -ForegroundColor Yellow
-        Write-Host ""
-    }
-
-    Write-Host "  To uninstall, run this script again and choose 'u'."
-    if ($EnableExperimental) {
-        Write-Host ""
-        Write-Host "  [NOTE] Graph View (Experimental) - QA on Windows has been basic only." -ForegroundColor Yellow
-        Write-Host "         If you encounter issues, run the installer again and choose" -ForegroundColor Yellow
-        Write-Host "         Standard to disable it (removes EnableGraphView from settings.ini)." -ForegroundColor Yellow
-    }
-    Write-Host ""
-} else {
-    Write-Host "Error: Installation failed." -ForegroundColor Red
-    Read-Host "Press Enter to exit"; exit 1
+Write-Host ""
+Write-Host "Installing to $InstallDir" -ForegroundColor Cyan
+try {
+    New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
+    Copy-Item $PluginFile $Target -Force
+    try { Unblock-File $Target -ErrorAction SilentlyContinue } catch {}
+} catch {
+    Write-Host "Installation failed: $($_.Exception.Message)" -ForegroundColor Red
+    if ($InstallDir -like "$env:ProgramFiles*") { Write-Host "Start install.bat as administrator for the program folder." -ForegroundColor Yellow }
+    Pause-Exit 1
 }
 
-Read-Host "Press Enter to exit"
+# Graph View opt-in ([Beta] EnableGraphView in settings.ini); Standard removes the opt-in
+if ($EnableExperimental -eq $true) {
+    New-Item -ItemType Directory -Force -Path $PrefsDir | Out-Null
+    $lines = @(); if (Test-Path $SettingsFile) { $lines = @(Get-Content $SettingsFile | Where-Object { $_ -notmatch '^EnableGraphView=' }) }
+    $out = @(); $done = $false
+    foreach ($l in $lines) { $out += $l; if ($l -eq "[Beta]") { $out += "EnableGraphView=true"; $done = $true } }
+    if (-not $done) { $out += ""; $out += "[Beta]"; $out += "EnableGraphView=true" }
+    [System.IO.File]::WriteAllLines($SettingsFile, [string[]]$out)   # UTF-8 without BOM (QSettings)
+    Write-Host "[OK] Graph View (beta) enabled in $(Pretty $SettingsFile)" -ForegroundColor Cyan
+} elseif ($EnableExperimental -eq $false -and (Test-Path $SettingsFile) -and (Select-String -Path $SettingsFile -Pattern '^EnableGraphView=' -Quiet)) {
+    [System.IO.File]::WriteAllLines($SettingsFile, [string[]]@(Get-Content $SettingsFile | Where-Object { $_ -notmatch '^EnableGraphView=' }))
+    Write-Host "[OK] Graph View (beta) opt-in removed" -ForegroundColor Cyan
+}
+
+Write-Host ""
+Write-Host "===========================================================" -ForegroundColor Green
+Write-Host "   Installation successful!" -ForegroundColor Green
+Write-Host "===========================================================" -ForegroundColor Green
+Write-Host ""
+Write-Host "  PacketCircle v.$SelectedVersion for Wireshark $WsMajor.$WsMinor ($PluginType plugin)" -ForegroundColor Cyan -NoNewline
+if ($EnableExperimental -eq $true) { Write-Host "  [Graph View enabled]" -ForegroundColor Cyan } else { Write-Host "" }
+Write-Host "  $Target"
+Write-Host ""
+Write-Host "  1. Restart Wireshark"
+Write-Host "  2. Open a capture"
+Write-Host "  3. Tools -> PacketCircle"
+Write-Host ""
+if (-not $vcVersion) {
+    Write-Host "  If PacketCircle does not load, install the Visual C++ runtime:" -ForegroundColor Yellow
+    Write-Host "  https://aka.ms/vs/17/release/vc_redist.x64.exe" -ForegroundColor Yellow
+    Write-Host ""
+}
+Write-Host "  Run install.bat again to uninstall (u) or to change the feature set."
+Write-Host ""
+Pause-Exit 0

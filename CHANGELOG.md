@@ -19,6 +19,16 @@ All notable changes to PacketCircle will be documented in this file.
   port (HTTP, FTP, DNS, TLS, SSH, SMB, …); opens that protocol's analysis. Shown only when
   PacketCircle has an analysis for the protocol.
 
+### Installers (macOS, Linux, Windows)
+- List every plugin of ours found in all Wireshark version folders (PacketCircle, WS-PluginManager,
+  PacketSanitizer Pro, PacketReporter Pro, our Lua plugins) with its status (loaded, other Wireshark
+  version, wrong folder for Wireshark 5, inactive copy) and offer to remove any or all of them.
+- Install the build that matches the detected Wireshark (epan plugin on 4.x, UI plugin on 5.x) and
+  offer to remove other PacketCircle copies the same Wireshark would load.
+- Uninstall removes every PacketCircle copy and optionally the saved preferences (~/.PacketCircle).
+- Choosing Standard now removes an earlier Graph View opt-in; macOS clears the download quarantine flag;
+  Windows writes settings.ini without a BOM.
+
 ### Performance
 - Conversation dialogs (TCP Details, TCP Stats, Follow TCP, Compare, UDP Details and the protocol
   analyses such as HTTP, FTP, DNS, TLS, L2) no longer re-dissect the whole capture: the main pass
