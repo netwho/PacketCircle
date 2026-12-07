@@ -147,6 +147,8 @@ function Get-Product($name) {
         '^wireshark_reporter.*\.lua'  { return "Wireshark Reporter (Lua)" }
         '^vulners_correlator.*\.lua'  { return "Vulners Correlator (Lua)" }
         '^packetsanitizer.*\.lua'     { return "PacketSanitizer (Lua)" }
+        '^ask\.lua'                   { return "ASK (Lua)" }
+        '^scan_detector\.lua'         { return "ASK Scan Detector (Lua)" }
     }
     return $null
 }
@@ -168,7 +170,7 @@ function Scan-Ours {
             if ($lname -notmatch '\.(dll|lua)$') {
                 $note = "inactive copy ($($f.Extension.TrimStart('.'))), not loaded"
             } elseif ($kind -eq "lua") {
-                $note = "Lua, works with every Wireshark version"
+                $note = "Lua plugin"
             } else {
                 $vmaj = $null; $vmin = $null
                 if ($vd -match '^(\d+)[\.\-](\d+)$') { $vmaj = [int]$Matches[1]; $vmin = [int]$Matches[2] }

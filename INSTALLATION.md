@@ -58,7 +58,7 @@ You can switch versions at any time by re-running the installer.
 ### What every installer does
 
 - Detects your Wireshark version and the matching plugin folder (`epan/` on 4.x, `ui/` on 5.x)
-- Lists the plugins of ours it finds in any Wireshark version folder (PacketCircle, WS-PluginManager, PacketSanitizer Pro, PacketReporter Pro, our Lua plugins) with their status, and offers to remove any or all of them
+- Lists the plugins of ours it finds in any Wireshark version folder (PacketCircle, WS-PluginManager, PacketSanitizer Pro, PacketReporter Pro, ASK and our other Lua plugins) with their status, and offers to remove any or all of them
 - Installs the build for your Wireshark and offers to remove other PacketCircle copies the same Wireshark would load
 - Offers **u) Uninstall** when PacketCircle is installed, optionally deleting its saved settings (`~/.PacketCircle`)
 

@@ -130,6 +130,8 @@ product_of() {
         wireshark_reporter*.lua*)                                  echo "Wireshark Reporter (Lua)" ;;
         vulners_correlator*.lua*)                                  echo "Vulners Correlator (Lua)" ;;
         packetsanitizer*.lua*)                                     echo "PacketSanitizer (Lua)" ;;
+        ask.lua*)                                                  echo "ASK (Lua)" ;;
+        scan_detector.lua*)                                        echo "ASK Scan Detector (Lua)" ;;
         *) echo "" ;;
     esac
 }
@@ -160,7 +162,7 @@ scan_ours() {
             esac
             if [ -z "$note" ]; then
                 if [ "$kind" = "lua" ]; then
-                    note="Lua, works with every Wireshark version"
+                    note="Lua plugin"
                 elif [ -n "$vd" ] && { [ "$vmaj" != "$WS_MAJOR" ] || [ "$vmin" != "$WS_MINOR" ]; }; then
                     note="for Wireshark $vmaj.$vmin, not loaded by your $WS_MAJOR.$WS_MINOR"
                 elif [ "$prod" = "PacketCircle" ] && [ "$WS_MAJOR" -ge 5 ] && printf "%s" "$f" | grep -q "/epan/"; then

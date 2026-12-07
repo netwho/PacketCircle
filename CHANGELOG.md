@@ -21,7 +21,7 @@ All notable changes to PacketCircle will be documented in this file.
 
 ### Installers (macOS, Linux, Windows)
 - List every plugin of ours found in all Wireshark version folders (PacketCircle, WS-PluginManager,
-  PacketSanitizer Pro, PacketReporter Pro, our Lua plugins) with its status (loaded, other Wireshark
+  PacketSanitizer Pro, PacketReporter Pro, ASK and our other Lua plugins) with its status (loaded, other Wireshark
   version, wrong folder for Wireshark 5, inactive copy) and offer to remove any or all of them.
 - Install the build that matches the detected Wireshark (epan plugin on 4.x, UI plugin on 5.x) and
   offer to remove other PacketCircle copies the same Wireshark would load.
