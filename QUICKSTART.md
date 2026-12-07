@@ -104,16 +104,18 @@ Re-run the installer and choose **u) Uninstall**, or remove the plugin file manu
 
 ```bash
 # macOS
-rm ~/.local/lib/wireshark/plugins/4-6/epan/packetcircle.so
+rm -f ~/.local/lib/wireshark/plugins/4-6/epan/packetcircle.so ~/.local/lib/wireshark/plugins/5-0/ui/packetcircle.so
 
 # Linux
-rm ~/.local/lib/wireshark/plugins/*/epan/packetcircle.so
+rm -f ~/.local/lib/wireshark/plugins/*/epan/packetcircle.so ~/.local/lib/wireshark/plugins/*/ui/packetcircle.so
 ```
 
 ```powershell
 # Windows
-Remove-Item "$env:APPDATA\Wireshark\plugins\4.6\epan\packetcircle.dll"
+Remove-Item "$env:APPDATA\Wireshark\plugins\4.6\epan\packetcircle.dll", "$env:APPDATA\Wireshark\plugins\5.0\ui\packetcircle.dll" -ErrorAction SilentlyContinue
 ```
+
+The installer's uninstall can also delete the saved settings (`~/.PacketCircle`).
 
 Restart Wireshark after uninstalling.
 

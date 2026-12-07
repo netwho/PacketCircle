@@ -26,7 +26,8 @@ All notable changes to PacketCircle will be documented in this file.
 - Install the build that matches the detected Wireshark (epan plugin on 4.x, UI plugin on 5.x) and
   offer to remove other PacketCircle copies the same Wireshark would load.
 - Uninstall removes every PacketCircle copy and optionally the saved preferences (~/.PacketCircle).
-- Choosing Standard now removes an earlier Graph View opt-in; macOS clears the download quarantine flag;
+- The Graph View (beta) is now part of the default **Full** feature set; **Without Graph View** leaves it off
+  and removes an earlier opt-in. macOS clears the download quarantine flag;
   Windows writes settings.ini without a BOM.
 - Windows release binaries are named per Wireshark series like on Linux: `packetcircle-ws46.dll`,
   `packetcircle-ws50.dll` (the installer still reads `packetcircle.dll` from older releases).

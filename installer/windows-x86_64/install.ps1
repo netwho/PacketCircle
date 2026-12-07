@@ -316,11 +316,11 @@ if ($SelectedVersion -eq $LatestVersion) {
     Write-Host ""
     Write-Host "Feature set:"
     Write-Host ""
-    Write-Host "  1) Standard (recommended): Circle view, Table view, Wi-Fi mode, protocol analyses," -ForegroundColor Green
-    Write-Host "     PDF reports, ntopng/Malcolm integration"
-    Write-Host "  2) Experimental: Standard plus Graph View (beta): topology with 8 layouts and" -ForegroundColor Cyan
-    Write-Host "     TCP Quality / Expert Info / Anomaly / High Risk edge colours"
-    switch (Ask "Choice [1]" "1") { "1" { $EnableExperimental = $false } "2" { $EnableExperimental = $true } default { Write-Host "Invalid choice." -ForegroundColor Red; Pause-Exit 1 } }
+    Write-Host "  1) Full (recommended): Circle view, Table view, Wi-Fi mode, protocol analyses," -ForegroundColor Green
+    Write-Host "     PDF reports, ntopng/Malcolm integration and the Graph View (beta): topology with"
+    Write-Host "     8 layouts and TCP Quality / Expert Info / Anomaly / High Risk edge colours"
+    Write-Host "  2) Without Graph View: everything above except the Graph View" -ForegroundColor Cyan
+    switch (Ask "Choice [1]" "1") { "1" { $EnableExperimental = $true } "2" { $EnableExperimental = $false } default { Write-Host "Invalid choice." -ForegroundColor Red; Pause-Exit 1 } }
 }
 
 if (-not (($PluginType -eq "ui" -and "$WsMajor.$WsMinor" -eq "5.0") -or ($PluginType -eq "epan" -and "$WsMajor.$WsMinor" -eq "4.6"))) {
@@ -366,7 +366,7 @@ try {
     Pause-Exit 1
 }
 
-# Graph View opt-in ([Beta] EnableGraphView in settings.ini); Standard removes the opt-in
+# Graph View ([Beta] EnableGraphView in settings.ini): on with Full, removed with "Without Graph View"
 if ($EnableExperimental -eq $true) {
     New-Item -ItemType Directory -Force -Path $PrefsDir | Out-Null
     $lines = @(); if (Test-Path $SettingsFile) { $lines = @(Get-Content $SettingsFile | Where-Object { $_ -notmatch '^EnableGraphView=' }) }

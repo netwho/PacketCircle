@@ -44,7 +44,7 @@
 | Capability | Description |
 |---|---|
 | **Circle visualization** | Hosts as nodes, connections as arcs — colored by protocol, sized by volume |
-| **Graph view** | Interactive node-link topology diagram with 8 layouts, TCP Health / Anomaly Score / High Risk edge coloring, node color modes, and score breakdowns — enable via Experimental install |
+| **Graph view** | Interactive node-link topology diagram with 8 layouts, TCP Quality / Expert Info / Anomaly Score / High Risk edge coloring, node color modes, and score breakdowns — on by default (beta), the installer can leave it off |
 | **20+ protocol info dialogs** | Right-click any connection: TLS certs, HTTP headers, FTP credentials, DNS answers, SSH key exchange, Kerberos tickets, and more |
 | **Wi-Fi monitoring mode** | Visualize 802.11 captures with RSSI signal-quality color coding |
 | **Smart search** | Search by IP, CIDR, port (`TCP 443`), protocol keyword (`TLS`, `SSH`, `SNMP`, …), or any Wireshark display filter |
@@ -83,7 +83,7 @@
 
 ---
 
-> **Experimental Feature — v0.5.4:** The Graph View showcases an interactive layout engine first introduced in v0.5.2 and refined since. This feature is experimental; behaviour and UI may change in future releases.
+> **Experimental Feature — v0.6.1:** The Graph View showcases an interactive layout engine first introduced in v0.5.2 and refined since. This feature is experimental; behaviour and UI may change in future releases.
 
 ### Graph View — Star Layout with TCP Window Analysis
 
@@ -107,7 +107,7 @@
 
 ## Graph View
 
-The Graph view renders the same communication pairs as an interactive node-link topology diagram. Switch to it with the **Graph** button in the toolbar — or enable it first via the **Experimental** installer option (see below).
+The Graph view renders the same communication pairs as an interactive node-link topology diagram. Switch to it with the **Graph** button in the toolbar. The installer enables it by default; choose **Without Graph View** to leave it off (see below).
 
 Each host becomes a hexagonal node sized by traffic volume. Connections are edges colored by the selected mode:
 
@@ -175,23 +175,23 @@ Then run the installer for your platform from the `installer/` directory:
 
 ---
 
-### Installer options — Standard vs Experimental
+### Installer options — version and feature set
 
 All installers offer two **versions** and two **feature sets**:
 
 **Version:**
-- `v.0.5.4` (latest, default — just press Enter) — Wireshark-native UI refresh: pill toolbar, accent from host palette, restyled menus & legends, icon action bar, field-chip graph controls
-- `v.0.4.7` — stable legacy release
+- `v.0.6.1` (latest, default — just press Enter) — Wireshark 5.0 support, native-style Circle view with docked connection panel, TCP Quality score, Expert Info, Follow TCP / TCP Details / TCP Stats, compare conversations, protocol button for detected protocols
+- `v.0.4.7` — stable legacy release (Wireshark 4.x only)
 
-**Feature set** (v.0.5.4 only):
-- `Standard` (default — just press Enter) — Circle view, Table view, Wi-Fi mode, 20+ protocol info dialogs, PDF reports, ntopng/Malcolm integration
-- `Experimental` — everything in Standard, plus the **Graph View** beta feature (interactive topology diagrams, health scoring, anomaly detection, 8 layout modes)
+**Feature set** (v.0.6.1 only):
+- `Full` (default — just press Enter) — Circle view, Table view, Wi-Fi mode, protocol analyses, PDF reports, ntopng/Malcolm integration, plus the **Graph View** beta (interactive topology diagrams, 8 layout modes, TCP Quality / Expert Info / Anomaly / High Risk edge colours)
+- `Without Graph View` — everything above except the Graph View
 
-> The default is v.0.5.4 Standard. Just press Enter twice to install with no prompts.
+> The default is v.0.6.1 Full. Just press Enter at each prompt to install it.
 
 ---
 
-> All installers detect your Wireshark version, show any existing installation, and offer uninstall. Just run and follow the prompts.
+> All installers detect your Wireshark version, list the PacketCircle copies and other plugins of ours they find (and offer to remove them), install the matching build, and offer uninstall (optionally with saved settings). Just run and follow the prompts.
 
 → **Full installation guide, manual install, and uninstall:** [INSTALLATION.md](INSTALLATION.md)
 
@@ -201,12 +201,14 @@ All installers offer two **versions** and two **feature sets**:
 
 | Wireshark Version | macOS Universal | Windows x86_64 | Linux x86_64 |
 |---|---|---|---|
+| **5.0.x** ² | ✓ | ✓ | ✓ |
 | **4.6.x** | ✓ | ✓ | ✓ |
 | **4.4.x** | — | — | ✓ |
 | **4.2.x** | — | — | ✓ |
 | **4.0.x** | — | — | ✓ ¹ |
 
 > ¹ Wireshark 4.0.x on Linux requires Qt6 (`libqt6widgets6`). The installer detects this and offers to install it.
+> ² Wireshark 5.0 needs v.0.6.1 or later; it loads PacketCircle as a UI plugin (`plugins/5.0/ui/`).
 
 ---
 

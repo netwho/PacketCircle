@@ -55,7 +55,7 @@ cd installer\windows-x86_64
 install.bat
 ```
 
-Or [download installer.zip](https://github.com/netwho/PacketCircle/raw/main/installer.zip) for macOS and Windows.
+Or download the zip for your platform (see [INSTALLATION.md](INSTALLATION.md)).
 
 ---
 

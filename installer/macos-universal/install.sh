@@ -329,12 +329,12 @@ printf "${GREEN}✓${NC} PacketCircle v.%s  (%s)\n" "$SELECTED_VERSION" "$(file 
 ENABLE_EXPERIMENTAL=""
 if [ "$SELECTED_VERSION" = "$LATEST_VERSION" ]; then
     printf "\nFeature set:\n\n"
-    printf "  ${GREEN}1${NC}) ${BOLD}Standard${NC} (recommended): Circle view, Table view, Wi-Fi mode, protocol analyses,\n"
-    printf "     PDF reports, ntopng/Malcolm integration\n"
-    printf "  ${CYAN}2${NC}) ${BOLD}Experimental${NC}: Standard plus Graph View (beta) — topology with 8 layouts and\n"
-    printf "     TCP Quality / Expert Info / Anomaly / High Risk edge colours\n"
+    printf "  ${GREEN}1${NC}) ${BOLD}Full${NC} (recommended): Circle view, Table view, Wi-Fi mode, protocol analyses,\n"
+    printf "     PDF reports, ntopng/Malcolm integration and the Graph View (beta): topology with\n"
+    printf "     8 layouts and TCP Quality / Expert Info / Anomaly / High Risk edge colours\n"
+    printf "  ${CYAN}2${NC}) ${BOLD}Without Graph View${NC}: everything above except the Graph View\n"
     ask "Choice [1]: " "1"
-    case "$REPLY" in 1) ENABLE_EXPERIMENTAL=false ;; 2) ENABLE_EXPERIMENTAL=true ;; *) printf "Invalid choice.\n"; exit 1 ;; esac
+    case "$REPLY" in 1) ENABLE_EXPERIMENTAL=true ;; 2) ENABLE_EXPERIMENTAL=false ;; *) printf "Invalid choice.\n"; exit 1 ;; esac
 fi
 
 # Build/version match
@@ -376,7 +376,7 @@ else
 fi
 if [ ! -f "$TARGET" ]; then printf "${RED}Installation failed.${NC}\n"; exit 1; fi
 
-# Graph View opt-in ([Beta] EnableGraphView in settings.ini); Standard removes the opt-in
+# Graph View ([Beta] EnableGraphView in settings.ini): on with Full, removed with "Without Graph View"
 if [ "$ENABLE_EXPERIMENTAL" = true ]; then
     mkdir -p "$PREFS_DIR"
     touch "$SETTINGS_FILE"
