@@ -25,6 +25,11 @@
 # Usage:  chmod +x install.sh && ./install.sh
 # =============================================================================
 
+# Started with "sh install.sh"? sh is POSIX mode (macOS) or dash (Linux): restart under bash
+if [ -z "$BASH_VERSION" ] || case ":$SHELLOPTS:" in *:posix:*) true ;; *) false ;; esac; then
+    exec /bin/bash "$0" "$@"
+fi
+
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PLUGIN_NAME="packetcircle.so"
 LATEST_VERSION="0.6.2"

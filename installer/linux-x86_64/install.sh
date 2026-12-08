@@ -26,6 +26,11 @@
 #             use that Wireshark only (e.g. a build in a custom folder)
 # =============================================================================
 
+# Started with "sh install.sh"? sh is POSIX mode (macOS) or dash (Linux): restart under bash
+if [ -z "$BASH_VERSION" ] || case ":$SHELLOPTS:" in *:posix:*) true ;; *) false ;; esac; then
+    exec /bin/bash "$0" "$@"
+fi
+
 WS_ARG=""
 while [ $# -gt 0 ]; do
     case "$1" in
