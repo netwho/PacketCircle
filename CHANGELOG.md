@@ -28,6 +28,11 @@ All notable changes to PacketCircle will be documented in this file.
 - The ASK version check applies whenever any Wireshark 5 is installed, since all versions share
   the Lua plugin folder.
 
+### macOS and Linux installers (in the v0.6.2 zips, updated after release)
+- **Fixed:** `sh install.sh` stopped with "syntax error near unexpected token `<'". On macOS `sh` is
+  bash in POSIX mode and on Linux it is dash; the installers now restart themselves under bash, so
+  `sh install.sh`, `bash install.sh` and `./install.sh` all work.
+
 ## [0.6.1] - 2026-12-05 — Native-style Circle view
 
 ### Native-style Circle view (backport from the native app)
