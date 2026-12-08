@@ -32,7 +32,7 @@ fi
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PLUGIN_NAME="packetcircle.so"
-LATEST_VERSION="0.6.2"
+LATEST_VERSION="0.6.3"
 LEGACY_VERSION="0.4.7"
 PREFS_DIR="$HOME/.PacketCircle"
 SETTINGS_FILE="$PREFS_DIR/settings.ini"
@@ -382,7 +382,7 @@ for idx in "${!VERSIONS[@]}"; do
     v="${VERSIONS[$idx]}"
     label=""
     if [ "$v" = "$LATEST_VERSION" ]; then
-        label="latest: Wireshark 5.0, native-style circle view, TCP quality score, compare conversations"
+        label="latest: new PDF reports, Wireshark 5.0, native-style circle view, TCP quality score, compare conversations"
     else
         label="legacy: table view, protocol info dialogs, Wi-Fi mode"
     fi

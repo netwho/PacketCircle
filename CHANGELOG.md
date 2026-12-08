@@ -2,6 +2,35 @@
 
 All notable changes to PacketCircle will be documented in this file.
 
+## [0.6.3] - 2026-12-08 — New PDF report (modelled on PacketCircle Native)
+
+### PDF report
+- The **PDF** button opens a dialog with the report type, the sections to include and the paper size;
+  the default file name is `<capture>_report_<type>_<date>.pdf`. Cover fields stay in
+  Settings → Configure Reports; the last report type is remembered.
+- Three report types, portrait A4 or US Legal, with a light print-friendly layout, a running header and
+  footer and "Page N of M":
+  - **Summary**: cover, the circle and an "At a glance" page — capture facts, top hosts, top protocols,
+    busiest conversations, TCP health with the conversations to look at first, Expert findings, summary cards.
+  - **Detailed**: one section per page — capture file summary (path, size, SHA-256, format, link type,
+    time span, display filter, ports seen, Expert totals), communication circle with protocol legend,
+    top hosts by packets and bytes, top IP pairs (both directions merged, TCP Quality grade and score),
+    port analysis with service names, protocols (bytes by protocol, conversations by main protocol),
+    TCP analysis (ACK RTT median/p95, handshake RTT, SYN/FIN/RST, every retransmission and sequence
+    counter, grade distribution, smallest receive windows, conversations to look at first, busiest TCP
+    conversations), Expert findings (totals per severity, a card per finding type with what it means and
+    when it is often harmless, warnings and errors per conversation) and a closing summary.
+  - **Field guide**: the detailed report plus a "Source / Data / How to read" note on every section and
+    a glossary with page references.
+- The cover lists the contents with page numbers. Report data covers all conversations of the capture,
+  not only the Top-N shown on screen; the circle page shows the view as it was on screen.
+- Replaces the old 3-page landscape report. New source files `pc_report.cpp` / `pc_report.h`.
+
+### Testing
+- Test hook: with `PC_REPORT_AUTOTEST=<folder>` set, PacketCircle opens once the capture has loaded,
+  writes one report of each type to that folder and quits Wireshark (`PC_REPORT_AUTOTEST_KEEP=1` keeps
+  it open). Inactive when the variable is not set.
+
 ## [0.6.2] - 2026-12-07 — macOS 14.4 fix
 
 ### Fixed

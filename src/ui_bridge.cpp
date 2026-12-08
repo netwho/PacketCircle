@@ -25,9 +25,14 @@
 #include <QWidget>
 #include <QMessageBox>
 #include <QDebug>
+#include <QTimer>
+#include <QCoreApplication>
 #include <wsutil/wslog.h>
 #include "pc_ws_compat.h"   /* plugin_if.h + cfile.h, per Wireshark version */
 #include <epan/frame_data.h>
+#include <epan/addr_resolv.h>
+#include <wiretap/wtap.h>
+#include <cstring>
 
 #define WS_LOG_DOMAIN "circle_vis"
 
@@ -194,6 +199,70 @@ int circle_vis_get_capture_time_range(unsigned int *start_sec, unsigned int *sto
     if (start_sec) *start_sec = (unsigned int)first->abs_ts.secs;
     if (stop_sec)  *stop_sec  = (unsigned int)(last ? last->abs_ts.secs : first->abs_ts.secs);
     return 1;
+}
+
+int circle_vis_get_capture_info(pc_capture_info_t *out)
+{
+    if (!out) return 0;
+    memset(out, 0, sizeof *out);
+    capture_file *cf = (capture_file *)plugin_if_get_capture_file(extract_capture_file, NULL);
+    if (!cf) return 0;
+
+    if (cf->lnk_t == WTAP_ENCAP_PER_PACKET) {
+        out->encapsulation = g_strdup("Per packet (mixed link types)");
+    } else {
+        const char *e = wtap_encap_description(cf->lnk_t);
+        if (e && *e) out->encapsulation = g_strdup(e);
+    }
+    const char *ft = wtap_file_type_subtype_description(cf->cd_t);
+    if (ft && *ft) out->file_type = g_strdup(ft);
+    if (cf->dfilter && *cf->dfilter) out->display_filter = g_strdup(cf->dfilter);
+    out->frame_count = cf->count;
+
+    if (cf->count > 0 && cf->provider.frames) {
+        frame_data *first = frame_data_sequence_find(cf->provider.frames, 1);
+        frame_data *last  = frame_data_sequence_find(cf->provider.frames, cf->count);
+        if (first) out->first_ts = (double)first->abs_ts.secs + first->abs_ts.nsecs / 1e9;
+        if (last)  out->last_ts  = (double)last->abs_ts.secs  + last->abs_ts.nsecs  / 1e9;
+    }
+    return 1;
+}
+
+void circle_vis_free_capture_info(pc_capture_info_t *info)
+{
+    if (!info) return;
+    g_free(info->encapsulation);
+    g_free(info->file_type);
+    g_free(info->display_filter);
+    memset(info, 0, sizeof *info);
+}
+
+void circle_vis_autotest_init(void)
+{
+    const char *dir = g_getenv("PC_REPORT_AUTOTEST");
+    if (!dir || !*dir || !QCoreApplication::instance())
+        return;
+    const QString out = QString::fromUtf8(dir);
+    QTimer *t = new QTimer(QCoreApplication::instance());
+    t->setInterval(2000);
+    QObject::connect(t, &QTimer::timeout, [t, out]() {
+        capture_file *cf = (capture_file *)plugin_if_get_capture_file(extract_capture_file, NULL);
+        if (!cf || cf->state != FILE_READ_DONE || cf->count == 0)
+            return;
+        t->stop();
+        t->deleteLater();
+        circle_vis_open_window(cf);
+        if (g_main_window)
+            g_main_window->writeAutotestReports(out);
+        if (!g_getenv("PC_REPORT_AUTOTEST_KEEP"))
+            QCoreApplication::quit();
+    });
+    t->start();
+}
+
+const char *circle_vis_port_service(int is_udp, unsigned int port)
+{
+    return try_serv_name_lookup(is_udp ? PT_UDP : PT_TCP, port);
 }
 
 #ifdef __cplusplus

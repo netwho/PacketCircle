@@ -360,6 +360,10 @@ private:
     void showResetSettingsDialog();
     void showAboutDialog();
     void showReportConfigDialog();
+    void fillReportOptions(struct PcReportOptions &opt);
+public:
+    void writeAutotestReports(const QString &dir);
+private:
     void showCaCertConfigDialog();
     void uploadToNtopng(const QString &filePath, const QString &host, int port,
                         bool useHttps, const QString &username, const QString &password,
@@ -479,6 +483,7 @@ private:
     QString m_reportProject;
     QString m_reportComments;
     int     m_reportPaperSize; /* 0 = A4, 1 = Legal */
+    int     m_reportKind;      /* PcReportKind: 0 Summary, 1 Detailed, 2 Field guide */
 };
 
 #endif /* UI_MAIN_WINDOW_H */

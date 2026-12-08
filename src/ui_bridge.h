@@ -47,6 +47,26 @@ const char *circle_vis_get_capture_filename(void);
  * *stop_sec to Unix epoch seconds (as parsed by Wireshark itself). */
 int circle_vis_get_capture_time_range(unsigned int *start_sec, unsigned int *stop_sec);
 
+/* Facts about the open capture file for the PDF report. Strings are
+ * g_malloc'd (or NULL); free them with circle_vis_free_capture_info(). */
+typedef struct {
+    char        *encapsulation;   /* link-layer type, e.g. "Ethernet"       */
+    char        *file_type;       /* e.g. "Wireshark/... - pcapng"          */
+    char        *display_filter;  /* display filter in effect, or NULL      */
+    unsigned int frame_count;     /* frames in the capture                  */
+    double       first_ts;        /* first / last frame, epoch seconds; 0 = unknown */
+    double       last_ts;
+} pc_capture_info_t;
+int  circle_vis_get_capture_info(pc_capture_info_t *out);
+void circle_vis_free_capture_info(pc_capture_info_t *info);
+
+/* Test hook: with PC_REPORT_AUTOTEST=<folder> set, open PacketCircle once the
+ * capture is loaded, write one PDF report of each type there and quit. */
+void circle_vis_autotest_init(void);
+
+/* Well-known service name of a TCP or UDP port ("https"), or NULL. */
+const char *circle_vis_port_service(int is_udp, unsigned int port);
+
 #ifdef __cplusplus
 }
 #endif

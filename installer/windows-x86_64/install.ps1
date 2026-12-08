@@ -34,7 +34,7 @@ $ErrorActionPreference = "Stop"
 
 $ScriptDir     = Split-Path -Parent $MyInvocation.MyCommand.Path
 $PluginName    = "packetcircle.dll"
-$LatestVersion = "0.6.2"
+$LatestVersion = "0.6.3"
 $LegacyVersion = "0.4.7"
 $PrefsDir      = Join-Path $env:USERPROFILE ".PacketCircle"
 $SettingsFile  = Join-Path $PrefsDir "settings.ini"
@@ -365,7 +365,7 @@ Write-Host "Select the version to install:"
 Write-Host ""
 for ($i = 0; $i -lt $Versions.Count; $i++) {
     $v = $Versions[$i]
-    $label = if ($v -eq $LatestVersion) { "latest: Wireshark 5.0, native-style circle view, TCP quality score, compare conversations" } else { "legacy: table view, protocol info dialogs, Wi-Fi mode" }
+    $label = if ($v -eq $LatestVersion) { "latest: new PDF reports, Wireshark 5.0, native-style circle view, TCP quality score, compare conversations" } else { "legacy: table view, protocol info dialogs, Wi-Fi mode" }
     if ($v -eq $InstalledVersion) { $label += " (installed, reinstall)" }
     Write-Host ("  {0}) v.{1}  {2}" -f ($i + 1), $v, $label) -ForegroundColor Green
 }

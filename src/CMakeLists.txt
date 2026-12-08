@@ -5,7 +5,7 @@
 include(WiresharkPlugin)
 
 # Plugin name and version info (major minor micro extra)
-set_module_info(packetcircle 0 6 2 0)
+set_module_info(packetcircle 0 6 3 0)
 
 # Enable Qt MOC and resource compilation
 SET(CMAKE_AUTOMOC ON)
@@ -44,6 +44,7 @@ set(DISSECTOR_SRC
     graph_widget.c
     ui_main_window.c
     ui_bridge.cpp
+    pc_report.cpp
 )
 
 # Set C++ for Qt source files (.c files that are actually C++)
@@ -52,6 +53,7 @@ set_source_files_properties(
     graph_widget.c
     ui_main_window.c
     ui_bridge.cpp
+    pc_report.cpp
     PROPERTIES LANGUAGE CXX
 )
 
@@ -89,6 +91,7 @@ set(PLUGIN_HEADERS
     circle_plugin.h
     ui_main_window.h
     ui_bridge.h
+    pc_report.h
     pc_ws_compat.h
 )
 

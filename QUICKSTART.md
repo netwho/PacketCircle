@@ -8,11 +8,11 @@ Get up and running in under 5 minutes.
 
 ## Step 1 — Get the installer & install
 
-**No git?** Download the zip for your platform: **[⬇ macOS](https://github.com/netwho/PacketCircle/raw/main/downloads/PacketCircle-v0.6.2-macOS-universal.zip)** · **[⬇ Linux](https://github.com/netwho/PacketCircle/raw/main/downloads/PacketCircle-v0.6.2-Linux-x86_64.zip)** · **[⬇ Windows](https://github.com/netwho/PacketCircle/raw/main/downloads/PacketCircle-v0.6.2-Windows-x86_64.zip)** — unzip it and run the installer inside. No account needed.
+**No git?** Download the zip for your platform: **[⬇ macOS](https://github.com/netwho/PacketCircle/raw/main/downloads/PacketCircle-v0.6.3-macOS-universal.zip)** · **[⬇ Linux](https://github.com/netwho/PacketCircle/raw/main/downloads/PacketCircle-v0.6.3-Linux-x86_64.zip)** · **[⬇ Windows](https://github.com/netwho/PacketCircle/raw/main/downloads/PacketCircle-v0.6.3-Windows-x86_64.zip)** — unzip it and run the installer inside. No account needed.
 
 **git users:** `git clone https://github.com/netwho/PacketCircle.git`
 
-Then run the installer for your platform and follow the prompts. Always choose **v.0.6.2** (latest). v.0.4.7 is the last v0.4.x release.
+Then run the installer for your platform and follow the prompts. Always choose **v.0.6.3** (latest). v.0.4.7 is the last v0.4.x release.
 
 | Platform | From the `installer/` folder |
 |---|---|
@@ -59,7 +59,7 @@ Go to **Tools → PacketCircle**. The PacketCircle window opens alongside Wiresh
 | **Select** rows in the list (Ctrl/Cmd/Shift-click) | Selected pairs turn orange on the circle |
 | **Click "Filter"** | Apply a Wireshark display filter for the selected pairs |
 | **Click "Clear Filter"** | Remove the display filter |
-| **Click "PDF"** | Export a 3-page report (cover, view + pair list, explanation) |
+| **Click "PDF"** | Export a PDF report: Summary, Detailed or Field guide |
 
 ---
 
@@ -95,7 +95,7 @@ Switch to **Graph** view for a topology-based perspective:
 - **Isolate a conversation**: Right-click the pair list → Select None, check the pair you want, click Filter — Wireshark zooms in on that conversation.
 - **Bidirectional filtering**: Click the ↔ arrow on a pair row to cycle to → (A→B only) or ← (B→A only) before applying the filter.
 - **Wi-Fi captures**: If your capture is from a wireless monitor interface, the circle color-codes connections by RSSI signal quality.
-- **PDF report**: Click **PDF** at any time — a cover page, the current view with the pair list, and a plain-language explanation page. Set the cover fields in **Settings → Configure Reports…**.
+- **PDF report**: Click **PDF** at any time and pick **Summary** (the circle plus an "At a glance" page), **Detailed** (capture facts, hosts, IP pairs, ports, protocols, TCP analysis and Expert findings, one section per page) or **Field guide** (Detailed plus "how to read" notes and a glossary). Switch sections on or off in the same dialog; set the cover fields in **Settings → Configure Reports…**.
 - **Graph view**: Switch to Graph → Hierarchical to instantly see if any client is bypassing gateways. Use Anomaly Score edge coloring to find port scans and exfiltration at a glance, or TCP Quality to find struggling TCP connections.
 - **Why is it slow?**: Open a connection, click **Score** to see which penalties lowered its TCP Quality, then **Compare** it with a healthy conversation to the same server.
 - **Select pairs**: Right-click the pair list to Select All, Select None, or Invert Selection — then click Filter to apply a Wireshark display filter for exactly those conversations.

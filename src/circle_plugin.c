@@ -187,6 +187,9 @@ static void circle_vis_register(void)
 
     /* Initialize packet analyzer */
     packet_analyzer_init();
+
+    /* Test hook, inactive unless PC_REPORT_AUTOTEST is set */
+    circle_vis_autotest_init();
 }
 
 #if PC_WS_AT_LEAST(5, 0)

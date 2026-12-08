@@ -21,6 +21,7 @@
 #include "ui_main_window.h"
 #include "ui_bridge.h"
 #include "packet_analyzer.h"
+#include "pc_report.h"
 #include <memory>
 #include <QHeaderView>
 #include <QMessageBox>
@@ -99,7 +100,7 @@
 extern "C" void* extract_capture_file(capture_file *cf, void *user_data);
 
 /* ── Plugin version — single source of truth ───────────────────────────── */
-static constexpr char PC_VERSION[] = "v.0.6.2";
+static constexpr char PC_VERSION[] = "v.0.6.3";
 
 /* ------------------------------------------------------------------ */
 /* Theme detection: uses the same logic as Wireshark's ColorUtils::   */
@@ -373,6 +374,7 @@ MainWindow::MainWindow(QWidget *parent)
     , m_reportProject("")
     , m_reportComments("Demo Segment Analysis")
     , m_reportPaperSize(0)
+    , m_reportKind(0)
 {
     m_thresholdGroups.append(GraphWidget::GraphThresholds::defaults());
     m_wifiThresholdGroups.append(CircleWidget::WifiThresholds::defaults());
@@ -467,6 +469,7 @@ void MainWindow::savePreferences()
     settings.setValue("project",     m_reportProject);
     settings.setValue("comments",    m_reportComments);
     settings.setValue("paper_size",  m_reportPaperSize);
+    settings.setValue("kind",        m_reportKind);
     settings.endGroup();
 
     settings.beginGroup("Network");
@@ -610,6 +613,7 @@ void MainWindow::loadPreferences()
     m_reportProject    = settings.value("project",     "").toString();
     m_reportComments   = settings.value("comments",    "Demo Segment Analysis").toString();
     m_reportPaperSize  = settings.value("paper_size",  0).toInt();
+    m_reportKind       = settings.value("kind",        0).toInt();
     settings.endGroup();
 
     settings.beginGroup("Network");
@@ -1183,7 +1187,7 @@ void MainWindow::createControls()
     m_savePDFBtn = makeActionBtn("PDF");
     m_savePDFBtn->setIcon(pcOutlineIcon("pdf", iconClr));
     m_savePDFBtn->setIconSize(iconSz);
-    m_savePDFBtn->setToolTip("Save report as PDF with circle visualization and IP pair list");
+    m_savePDFBtn->setToolTip("Save a PDF report: Summary, Detailed or Field guide");
     m_sendToNtopBtn = makeActionBtn("Send to NTOP");
     m_sendToNtopBtn->setIcon(pcOutlineIcon("send", iconClr));
     m_sendToNtopBtn->setIconSize(iconSz);
@@ -3221,7 +3225,7 @@ void MainWindow::onHelpClicked()
         "&bull; <b>Filter</b>: Apply selected pairs as a Wireshark display filter (directional &mdash; filters by exact source&rarr;destination)<br/>"
         "&bull; <b>Clear</b>: Select all pairs, clear the Wireshark display filter, and show all packets<br/>"
         "&bull; <b>Reload</b>: Re-analyze current capture file (respects active Wireshark display filter)<br/>"
-        "&bull; <b>PDF</b>: Export a 3-page PDF report (cover page, visualization + pair list, explanation page). Paper size and cover page fields are configured in <b>Settings &rarr; Configure Reports&hellip;</b>"
+        "&bull; <b>PDF</b>: Export a PDF report (Summary, Detailed or Field guide) with capture facts, the circle, conversations, TCP quality and Expert findings. Paper size and cover page fields are configured in <b>Settings &rarr; Configure Reports&hellip;</b>"
         "</p>"
 
         "<h3>Search & Highlighting:</h3>"
@@ -3357,14 +3361,15 @@ void MainWindow::onHelpClicked()
         "</p>"
 
         "<h3>PDF Export:</h3>"
-        "<p style='font-weight: normal;'>Click the <b>PDF</b> button to generate a 3-page PDF report:</p>"
+        "<p style='font-weight: normal;'>Click the <b>PDF</b> button, choose a report type and the sections, then save:</p>"
         "<p style='margin-left: 0; padding-left: 0; font-weight: normal;'>"
-        "&bull; <b>Page 1 &mdash; Cover page</b>: PacketCircle logo, report title, and configurable metadata (Company Name, Prepared by, Project, Comments, Date)<br/>"
-        "&bull; <b>Page 2 &mdash; Report page</b>: the currently active view (Circle, Table, or Graph) at high resolution; the full communication pair list; a protocol legend (Circle/Table) or graph legend (Graph) below the visualization<br/>"
-        "&bull; <b>Page 3 &mdash; Explanation page</b>: plain-language interpretation guidance for the active view, plus common sections covering the pair list, active filters, Top-N setting, and metric"
+        "&bull; <b>Summary</b>: cover, the circle and an &ldquo;At a glance&rdquo; page (capture facts, top hosts, protocols, busiest conversations, TCP health, Expert findings)<br/>"
+        "&bull; <b>Detailed</b>: one section per page &mdash; capture file summary (with SHA-256), circle, top hosts, top IP pairs with TCP grade, port analysis, protocols, TCP analysis (RTT, retransmissions, grades, receive windows, conversations to look at first) and Expert findings<br/>"
+        "&bull; <b>Field guide</b>: the detailed report plus a &ldquo;how to read&rdquo; note on every section and a glossary"
         "</p>"
-        "<p style='font-weight: normal;'>Paper size (A4 or Legal, landscape) and all cover page fields are configured in "
-        "<b>Settings &rarr; Configure Reports&hellip;</b>. Settings are saved in <code>~/.PacketCircle/settings.ini</code>.</p>"
+        "<p style='font-weight: normal;'>Reports are portrait A4 or US Legal with a contents page and page numbers. Paper size and the cover fields "
+        "(Company Name, Prepared by, Project, Comments) are set in <b>Settings &rarr; Configure Reports&hellip;</b>; "
+        "settings are saved in <code>~/.PacketCircle/settings.ini</code>.</p>"
 
         "<h3>Preferences:</h3>"
         "<p style='font-weight: normal;'>PacketCircle automatically saves your preferences to "
@@ -3607,818 +3612,153 @@ void MainWindow::onClearFilterClicked()
     onReloadDataClicked();
 }
 
+/* Cover fields and the circle picture for a report. */
+void MainWindow::fillReportOptions(PcReportOptions &opt)
+{
+    opt.company    = m_reportCompany;
+    opt.preparedBy = m_reportPreparedBy;
+    opt.project    = m_reportProject;
+    opt.comments   = m_reportComments;
+    opt.version    = QString::fromLatin1(PC_VERSION);
+    if (opt.include[PCR_CIRCLE] && m_circleWidget) {
+        opt.circle = m_circleWidget->renderForPDF(2000, 2000).toImage();
+        QSet<QString> seen;
+        for (int i = 0; m_pairListWidget && i < m_pairListWidget->count(); i++) {
+            QListWidgetItem *it = m_pairListWidget->item(i);
+            comm_pair_t *pair = it ? (comm_pair_t *)it->data(Qt::UserRole).value<void*>() : nullptr;
+            if (!pair || !pair->top_protocol) continue;
+            QString proto = QString::fromUtf8(pair->top_protocol);
+            if (seen.contains(proto)) continue;
+            seen.insert(proto);
+            guint32 rgb = packet_analyzer_get_protocol_color(pair->top_protocol);
+            opt.circleLegend.append({proto, QColor((rgb >> 16) & 0xFF, (rgb >> 8) & 0xFF, rgb & 0xFF).darker(140)});
+        }
+        opt.circleNote = QString("Top %1 pairs by %2, %3 mode, as shown in PacketCircle when the report was made.")
+                             .arg(m_topN)
+                             .arg(m_useBytes ? "bytes" : "packets")
+                             .arg(m_useMAC ? "MAC" : "IP");
+    }
+}
+
+/* Test hook (PC_REPORT_AUTOTEST, see ui_bridge.cpp): write one report of each
+ * type, every section on, into dir. */
+void MainWindow::writeAutotestReports(const QString &dir)
+{
+    QString base = "capture";
+    if (const char *fn = circle_vis_get_capture_filename()) {
+        base = QFileInfo(QString::fromUtf8(fn)).completeBaseName();
+        g_free((gpointer)fn);
+    }
+    const char *tags[PC_REPORT_KIND_COUNT] = {"summary", "detailed", "fieldguide"};
+    for (int k = 0; k < PC_REPORT_KIND_COUNT; k++) {
+        PcReportOptions opt;
+        opt.kind  = k;
+        opt.paper = m_reportPaperSize;
+        fillReportOptions(opt);
+        QString path = QString("%1/%2_report_%3_ws%4.pdf").arg(dir, base, tags[k])
+                           .arg(WIRESHARK_VERSION_MAJOR * 10 + WIRESHARK_VERSION_MINOR);
+        QString err;
+        bool ok = pc_write_report(path, m_analysisResult, opt, &err);
+        qInfo("PacketCircle autotest: %s %s %s", ok ? "wrote" : "FAILED", qPrintable(path), qPrintable(err));
+    }
+}
+
 void MainWindow::onSavePDFClicked()
 {
-    /* Ask user where to save */
-    QString defaultName = QString("PacketCircle_Report_%1.pdf")
-                              .arg(QDateTime::currentDateTime().toString("yyyyMMdd_HHmmss"));
+    /* ── Options: report type, sections, paper ── */
+    QDialog dlg(this);
+    dlg.setWindowTitle("PDF Report");
+    dlg.setMinimumWidth(460);
+    if (isDarkTheme()) {
+        dlg.setStyleSheet(
+            "QDialog { background:#1e1e1e; color:#e0e0e0; }"
+            "QLabel, QCheckBox, QGroupBox { color:#e0e0e0; }"
+            "QComboBox { background:#2a2a2a; color:#e0e0e0; border:1px solid #555; padding:3px; border-radius:3px; }"
+            "QPushButton { background:#333; color:#e0e0e0; border:1px solid #555; padding:4px 14px; border-radius:3px; }"
+            "QPushButton:hover { background:#444; }");
+    }
+    QVBoxLayout *main = new QVBoxLayout(&dlg);
+    QFormLayout *form = new QFormLayout;
+    QComboBox *kindCombo = new QComboBox;
+    for (int k = 0; k < PC_REPORT_KIND_COUNT; k++) kindCombo->addItem(pc_report_kind_name(k));
+    kindCombo->setCurrentIndex(qBound(0, m_reportKind, PC_REPORT_KIND_COUNT - 1));
+    QComboBox *paperCombo = new QComboBox;
+    paperCombo->addItem("A4  (210 × 297 mm)");
+    paperCombo->addItem("Legal  (8.5 × 14 in)");
+    paperCombo->setCurrentIndex(m_reportPaperSize);
+    form->addRow("Report type:", kindCombo);
+    form->addRow("Paper size:", paperCombo);
+    main->addLayout(form);
+    QLabel *kindDetail = new QLabel;
+    kindDetail->setWordWrap(true);
+    kindDetail->setStyleSheet("color: gray;");
+    main->addWidget(kindDetail);
+
+    QGroupBox *secBox = new QGroupBox("Sections");
+    QGridLayout *secGrid = new QGridLayout(secBox);
+    QCheckBox *secChecks[PCR_COUNT];
+    for (int s = 0; s < PCR_COUNT; s++) {
+        secChecks[s] = new QCheckBox(pc_report_section_title(s));
+        secChecks[s]->setChecked(true);
+        secGrid->addWidget(secChecks[s], s / 2, s % 2);
+    }
+    main->addWidget(secBox);
+    QLabel *coverNote = new QLabel("Cover fields (company, prepared by, project, comments): "
+                                   "Settings → Configure Reports…");
+    coverNote->setWordWrap(true);
+    coverNote->setStyleSheet("color: gray;");
+    main->addWidget(coverNote);
+
+    auto updateKind = [&](int k) {
+        kindDetail->setText(pc_report_kind_detail(k));
+        for (int s = 0; s < PCR_COUNT; s++) secChecks[s]->setEnabled(pc_report_section_in_kind(s, k));
+    };
+    connect(kindCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), &dlg, updateKind);
+    updateKind(kindCombo->currentIndex());
+
+    QDialogButtonBox *buttons = new QDialogButtonBox(QDialogButtonBox::Cancel);
+    QPushButton *saveBtn = buttons->addButton("Save PDF…", QDialogButtonBox::AcceptRole);
+    saveBtn->setDefault(true);
+    connect(buttons, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+    main->addWidget(buttons);
+    if (dlg.exec() != QDialog::Accepted)
+        return;
+
+    PcReportOptions opt;
+    opt.kind  = kindCombo->currentIndex();
+    opt.paper = paperCombo->currentIndex();
+    for (int s = 0; s < PCR_COUNT; s++) opt.include[s] = secChecks[s]->isChecked();
+    m_reportKind      = opt.kind;
+    m_reportPaperSize = opt.paper;
+    savePreferences();
+
+    /* ── File name: <capture>_report_<type>_<stamp>.pdf ── */
+    QString base = "PacketCircle";
+    if (const char *fn = circle_vis_get_capture_filename()) {
+        base = QFileInfo(QString::fromUtf8(fn)).completeBaseName();
+        g_free((gpointer)fn);
+    }
+    QString kindTag = opt.kind == PC_REPORT_DETAILED ? "detailed"
+                    : opt.kind == PC_REPORT_FIELD_GUIDE ? "fieldguide" : "summary";
+    QString defaultName = QString("%1_report_%2_%3.pdf").arg(base, kindTag,
+                              QDateTime::currentDateTime().toString("yyyy-MM-dd_HHmm"));
     QString filePath = QFileDialog::getSaveFileName(this, "Save PDF Report", defaultName, "PDF Files (*.pdf)");
     if (filePath.isEmpty())
         return;
+    if (!filePath.endsWith(".pdf", Qt::CaseInsensitive))
+        filePath += ".pdf";
 
-    /* --- Setup PDF writer --- */
-    QPageSize::PageSizeId psId = (m_reportPaperSize == 1) ? QPageSize::Legal : QPageSize::A4;
-    QPdfWriter writer(filePath);
-    writer.setPageSize(QPageSize(psId));
-    writer.setPageOrientation(QPageLayout::Landscape);
-    writer.setResolution(300);
-    writer.setPageMargins(QMarginsF(12, 12, 12, 12), QPageLayout::Millimeter);
+    fillReportOptions(opt);
 
-    QPainter painter(&writer);
-    if (!painter.isActive()) {
-        QMessageBox::warning(this, "PDF Error", "Failed to create PDF file.");
+    QApplication::setOverrideCursor(Qt::WaitCursor);
+    QString err;
+    bool ok = pc_write_report(filePath, m_analysisResult, opt, &err);
+    QApplication::restoreOverrideCursor();
+    if (!ok) {
+        QMessageBox::warning(this, "PDF Error", QString("Could not write the report:\n%1").arg(err));
         return;
     }
-
-    const int pageW = writer.width();
-    const int pageH = writer.height();
-    const int dpi   = writer.resolution();
-    auto mm = [dpi](double millimeters) -> int {
-        return qRound(millimeters * dpi / 25.4);
-    };
-
-    QPixmap logo(":/packetcircle/PacketCircle.png");
-    QString nowStr = QDateTime::currentDateTime().toString("yyyy-MM-dd HH:mm");
-    int currentView = m_viewStack ? m_viewStack->currentIndex() : 0;
-    QString viewName = (currentView == 1) ? "Table" : (currentView == 2) ? "Graph" : "Circle";
-
-    /* ─────────────────────────────────────────────────────────────────
-     * Helper: draw the standard PDF page footer
-     * ───────────────────────────────────────────────────────────────── */
-    auto drawFooter = [&](int pageNum) {
-        QFont fFont("Helvetica", 7);
-        painter.setFont(fFont);
-        painter.setPen(QColor(140, 140, 140));
-        QFontMetrics ffm(fFont, &writer);
-        int fh = ffm.height();
-        painter.setPen(QPen(QColor(200, 200, 200), mm(0.2)));
-        painter.drawLine(0, pageH - fh - mm(3), pageW, pageH - fh - mm(3));
-        painter.setPen(QColor(140, 140, 140));
-        painter.drawText(0, pageH - fh - mm(1), pageW / 2, fh, Qt::AlignLeft,
-                         QString("PacketCircle %1  —  %2").arg(QLatin1String(PC_VERSION), nowStr));
-        painter.drawText(pageW / 2, pageH - fh - mm(1), pageW / 2, fh, Qt::AlignRight,
-                         QString("Page %1 of 3").arg(pageNum));
-    };
-
-    /* ─────────────────────────────────────────────────────────────────
-     * Helper: draw the compact page header (logo + title + meta line)
-     * ───────────────────────────────────────────────────────────────── */
-    auto drawPageHeader = [&]() -> int {
-        int y = 0;
-        int lh = mm(14);
-        if (!logo.isNull()) {
-            QPixmap sl = logo.scaledToHeight(lh, Qt::SmoothTransformation);
-            painter.drawPixmap(0, y, sl);
-            QFont hf("Helvetica", 16, QFont::Bold);
-            painter.setFont(hf);
-            painter.setPen(Qt::black);
-            painter.drawText(sl.width() + mm(4), y, pageW - sl.width() - mm(4), lh,
-                             Qt::AlignVCenter | Qt::AlignLeft, "PacketCircle Report");
-        } else {
-            QFont hf("Helvetica", 16, QFont::Bold);
-            painter.setFont(hf);
-            painter.setPen(Qt::black);
-            painter.drawText(0, y, pageW, lh, Qt::AlignVCenter | Qt::AlignLeft, "PacketCircle Report");
-        }
-        y += lh + mm(1);
-
-        /* Meta line */
-        QFont mf("Helvetica", 8);
-        painter.setFont(mf);
-        painter.setPen(QColor(100, 100, 100));
-        QFontMetrics mfm(mf, &writer);
-        QString meta;
-        if (!m_reportCompany.isEmpty())    meta += m_reportCompany + "  |  ";
-        if (!m_reportPreparedBy.isEmpty()) meta += "Prepared by: " + m_reportPreparedBy + "  |  ";
-        meta += QString("View: %1  |  Top %2 pairs  |  Sorted by %3  |  %4")
-                    .arg(viewName).arg(m_topN)
-                    .arg(m_useBytes ? "bytes" : "packets")
-                    .arg(nowStr);
-        painter.drawText(0, y, pageW, mfm.height() + mm(1), Qt::AlignVCenter, meta);
-        y += mfm.height() + mm(3);
-
-        /* Separator */
-        painter.setPen(QPen(QColor(180, 180, 180), mm(0.3)));
-        painter.drawLine(0, y, pageW, y);
-        y += mm(4);
-        return y;
-    };
-
-    /* ─────────────────────────────────────────────────────────────────
-     * Helper: draw the pair list table into a given rectangle
-     * ───────────────────────────────────────────────────────────────── */
-    auto drawPairList = [&](int lx, int ly, int lw, int lh) {
-        QFont thf("Helvetica", 8, QFont::Bold);
-        QFont tf("Courier", 7);
-        QFontMetrics thfm(thf, &writer);
-        QFontMetrics tfm(tf, &writer);
-        int rowH = tfm.height() + mm(1.2);
-
-        int pad = mm(1);
-        int uw  = lw - 2 * pad;
-        int cSrc  = (int)(uw * 0.30);
-        int cDst  = (int)(uw * 0.30);
-        int cPkts = (int)(uw * 0.19);
-        int cBytes = uw - cSrc - cDst - cPkts;
-
-        /* Header row */
-        int hrH = thfm.height() + mm(1.8);
-        painter.setPen(Qt::NoPen);
-        painter.setBrush(QColor(55, 55, 55));
-        painter.drawRect(lx, ly, lw, hrH);
-        painter.setFont(thf);
-        painter.setPen(Qt::white);
-        int tx = lx + pad;
-        int tvc = ly + (hrH - thfm.height()) / 2;
-        painter.drawText(tx, tvc, cSrc, hrH,  Qt::AlignVCenter, "Source");        tx += cSrc;
-        painter.drawText(tx, tvc, cDst, hrH,  Qt::AlignVCenter, "Destination");   tx += cDst;
-        painter.drawText(tx, tvc, cPkts - pad, hrH, Qt::AlignVCenter | Qt::AlignRight, "Pkts"); tx += cPkts;
-        painter.drawText(tx, tvc, cBytes - pad, hrH, Qt::AlignVCenter | Qt::AlignRight, "Bytes");
-        ly += hrH;
-
-        /* Data rows */
-        painter.setFont(tf);
-        int rowCount = 0;
-        int maxRows  = (lh - hrH) / rowH;
-        for (int i = 0; i < m_pairListWidget->count() && rowCount < maxRows; i++) {
-            QListWidgetItem *item = m_pairListWidget->item(i);
-            if (!item) continue;
-            comm_pair_t *pair = (comm_pair_t *)item->data(Qt::UserRole).value<void*>();
-            if (!pair) continue;
-
-            if (rowCount % 2 == 0) {
-                painter.setPen(Qt::NoPen);
-                painter.setBrush(QColor(242, 242, 242));
-                painter.drawRect(lx, ly, lw, rowH);
-            }
-            painter.setPen(Qt::black);
-            tx = lx + pad;
-            QString src = pair->resolved_src ? QString::fromUtf8(pair->resolved_src)
-                                              : QString::fromUtf8(pair->src_addr);
-            QString dst = pair->resolved_dst ? QString::fromUtf8(pair->resolved_dst)
-                                              : QString::fromUtf8(pair->dst_addr);
-            painter.drawText(tx, ly, cSrc,         rowH, Qt::AlignVCenter, src);  tx += cSrc;
-            painter.drawText(tx, ly, cDst,         rowH, Qt::AlignVCenter, dst);  tx += cDst;
-            painter.drawText(tx, ly, cPkts - pad,  rowH, Qt::AlignVCenter | Qt::AlignRight,
-                             QString::number(pair->packet_count)); tx += cPkts;
-            painter.drawText(tx, ly, cBytes - pad, rowH, Qt::AlignVCenter | Qt::AlignRight,
-                             QString::number(pair->byte_count));
-            ly += rowH;
-            rowCount++;
-        }
-        /* Border */
-        int tableEndY = ly;
-        int tableStartY = ly - rowCount * rowH - hrH;
-        painter.setPen(QPen(QColor(180, 180, 180), mm(0.2)));
-        painter.setBrush(Qt::NoBrush);
-        painter.drawRect(lx, tableStartY, lw, tableEndY - tableStartY);
-    };
-
-    /* ─────────────────────────────────────────────────────────────────
-     * Helper: collect unique protocol set from visible pairs
-     * ───────────────────────────────────────────────────────────────── */
-    auto collectProtocols = [&]() -> QList<QPair<QString, QColor>> {
-        QList<QPair<QString, QColor>> list;
-        QSet<QString> seen;
-        for (int i = 0; i < m_pairListWidget->count(); i++) {
-            QListWidgetItem *it = m_pairListWidget->item(i);
-            if (!it) continue;
-            comm_pair_t *pair = (comm_pair_t *)it->data(Qt::UserRole).value<void*>();
-            if (!pair || !pair->top_protocol) continue;
-            QString proto = QString::fromUtf8(pair->top_protocol);
-            if (!seen.contains(proto)) {
-                seen.insert(proto);
-                guint32 rgb = packet_analyzer_get_protocol_color(pair->top_protocol);
-                /* In PDF mode darken pastel colors for readability */
-                QColor c = QColor((rgb >> 16) & 0xFF, (rgb >> 8) & 0xFF, rgb & 0xFF).darker(140);
-                list.append({proto, c});
-            }
-        }
-        return list;
-    };
-
-    /* ─────────────────────────────────────────────────────────────────
-     * Helper: draw protocol legend row(s) at (lx, ly) within width lw
-     * Returns the y coordinate after the legend.
-     * ───────────────────────────────────────────────────────────────── */
-    auto drawProtocolLegend = [&](int lx, int ly, int lw) -> int {
-        QList<QPair<QString, QColor>> protos = collectProtocols();
-        if (protos.isEmpty()) return ly;
-
-        QFont lf("Helvetica", 8);
-        painter.setFont(lf);
-        QFontMetrics lfm(lf, &writer);
-        int swatchSz = lfm.height();
-        int itemW    = mm(22);
-        int itemH    = swatchSz + mm(1.5);
-        int x = lx;
-        int y = ly;
-
-        for (const auto &pr : protos) {
-            if (x + itemW > lx + lw) { x = lx; y += itemH + mm(1); }
-            /* Colour swatch */
-            painter.setPen(QPen(QColor(120, 120, 120), mm(0.2)));
-            painter.setBrush(pr.second);
-            painter.drawRect(x, y + (itemH - swatchSz) / 2, swatchSz, swatchSz);
-            /* Label */
-            painter.setPen(Qt::black);
-            painter.drawText(x + swatchSz + mm(1), y, itemW - swatchSz - mm(1), itemH,
-                             Qt::AlignVCenter, pr.first);
-            x += itemW;
-        }
-        return y + itemH + mm(1);
-    };
-
-    /* ═══════════════════════════════════════════════════════════════════
-     * PAGE 1 — COVER
-     * ═══════════════════════════════════════════════════════════════════ */
-    painter.fillRect(0, 0, pageW, pageH, Qt::white);
-
-    {
-        /* Logo — large, centered, upper-mid area */
-        int logoH = mm(52);
-        int logoY = pageH / 5;
-        if (!logo.isNull()) {
-            QPixmap sl = logo.scaledToHeight(logoH, Qt::SmoothTransformation);
-            int logoX = (pageW - sl.width()) / 2;
-            painter.drawPixmap(logoX, logoY, sl);
-            logoY += logoH + mm(10);
-        } else {
-            logoY += mm(10);
-        }
-
-        /* Title */
-        QFont titleFont("Helvetica", 40, QFont::Bold);
-        painter.setFont(titleFont);
-        painter.setPen(QColor(25, 25, 25));
-        QFontMetrics tifm(titleFont, &writer);
-        painter.drawText(0, logoY, pageW, tifm.height() + mm(2), Qt::AlignCenter, "PacketCircle Report");
-        logoY += tifm.height() + mm(14);
-
-        /* Separator */
-        painter.setPen(QPen(QColor(90, 90, 90), mm(0.5)));
-        int lx1 = pageW / 4, lx2 = pageW * 3 / 4;
-        painter.drawLine(lx1, logoY, lx2, logoY);
-        logoY += mm(12);
-
-        /* Metadata block */
-        QFont lblFont("Helvetica", 12, QFont::Bold);
-        QFont valFont("Helvetica", 12);
-        QFontMetrics lblfm(lblFont, &writer);
-        int metaBlockW = pageW / 2;
-        int metaX      = (pageW - metaBlockW) / 2;
-        int lblColW    = mm(38);
-        int rowH2      = lblfm.height() + mm(5);
-
-        auto addMetaRow = [&](const QString &label, const QString &value) {
-            if (value.isEmpty()) return;
-            painter.setFont(lblFont);
-            painter.setPen(QColor(80, 80, 80));
-            painter.drawText(metaX, logoY, lblColW, rowH2, Qt::AlignVCenter | Qt::AlignRight, label + ":");
-            painter.setFont(valFont);
-            painter.setPen(Qt::black);
-            painter.drawText(metaX + lblColW + mm(5), logoY, metaBlockW - lblColW - mm(5), rowH2,
-                             Qt::AlignVCenter, value);
-            logoY += rowH2;
-        };
-
-        addMetaRow("Company Name", m_reportCompany);
-        addMetaRow("Prepared by",  m_reportPreparedBy);
-        addMetaRow("Project",      m_reportProject);
-        addMetaRow("Comments",     m_reportComments);
-        addMetaRow("Date",         nowStr);
-
-        /* GitHub URL at the very bottom */
-        QFont urlFont("Helvetica", 9);
-        painter.setFont(urlFont);
-        painter.setPen(QColor(50, 90, 180));
-        QFontMetrics ufm(urlFont, &writer);
-        painter.drawText(0, pageH - ufm.height() - mm(6), pageW, ufm.height(),
-                         Qt::AlignCenter, "https://github.com/netwho/PacketCircle");
-    }
-    drawFooter(1);
-
-    /* ═══════════════════════════════════════════════════════════════════
-     * PAGE 2 — REPORT
-     * ═══════════════════════════════════════════════════════════════════ */
-    writer.newPage();
-    painter.fillRect(0, 0, pageW, pageH, Qt::white);
-    {
-        int headerY = drawPageHeader();
-        int footerH = mm(10);
-        int contentH = pageH - headerY - footerH;
-
-        /* Layout: left = visualization (62%), right = pair list (36%), gap 2% */
-        int listW = (int)(pageW * 0.35);
-        int vizW  = pageW - listW - mm(5);
-        int listX = vizW + mm(5);
-
-        /* ── Visualization ── */
-        if (currentView == 0 && m_circleWidget) {
-            /* Circle view */
-            int renderSz = 2000;
-            QPixmap pix = m_circleWidget->renderForPDF(renderSz, renderSz);
-            if (!pix.isNull()) {
-                /* Reserve bottom strip for legend */
-                int legendH = mm(14);
-                int vizAreaH = contentH - legendH - mm(3);
-                QPixmap scaled = pix.scaled(vizW, vizAreaH, Qt::KeepAspectRatio, Qt::SmoothTransformation);
-                int cy = headerY + (vizAreaH - scaled.height()) / 2;
-                painter.drawPixmap(0, cy, scaled);
-                /* Protocol legend below circle */
-                drawProtocolLegend(0, headerY + vizAreaH + mm(3), vizW);
-            }
-        } else if (currentView == 2 && m_graphWidget) {
-            /* Graph view */
-            int legendH = mm(50);  /* enough for node + edge legend rows */
-            int vizAreaH = contentH - legendH - mm(3);
-            QPixmap pix = m_graphWidget->renderForPDF(vizW, vizAreaH);
-            if (!pix.isNull()) {
-                painter.drawPixmap(0, headerY, pix);
-            }
-
-            GraphWidget::EdgeColorMode edgeCM = m_graphWidget->edgeColorMode();
-            GraphWidget::NodeColorMode nodeCM = m_graphWidget->nodeColorMode();
-
-            int ly = headerY + vizAreaH + mm(3);
-            QFont lgBold("Helvetica", 7, QFont::Bold);
-            QFont lgFont("Helvetica", 7);
-            QFontMetrics lgfm(lgFont, &writer);
-            int lrH  = lgfm.height() + mm(1.2);
-            int swSz = lgfm.height();
-            int swGap = mm(1);
-
-            /* Helper: draw a row of (label, colour) swatches, wrapping if needed.
-             * Returns the y position after the last row drawn. */
-            auto drawSwatches = [&](int lx, int startY, int lw,
-                                    const QList<QPair<QString,QColor>> &items,
-                                    int itemW) -> int {
-                int x = lx, y = startY;
-                painter.setFont(lgFont);
-                for (const auto &item : items) {
-                    if (x + itemW > lx + lw) { x = lx; y += lrH; }
-                    painter.setPen(QPen(QColor(110,110,110), mm(0.2)));
-                    painter.setBrush(item.second);
-                    painter.drawRect(x, y + (lrH - swSz) / 2, swSz, swSz);
-                    painter.setPen(Qt::black);
-                    painter.drawText(x + swSz + swGap, y, itemW - swSz - swGap, lrH,
-                                     Qt::AlignVCenter, item.first);
-                    x += itemW;
-                }
-                return y + lrH;
-            };
-
-            if (m_wifiMode) {
-                /* ── Wi-Fi mode: cluster categories + RSSI signal quality ── */
-
-                /* Cluster groupings (802.11 frame type) */
-                painter.setFont(lgBold);
-                painter.setPen(QColor(50, 50, 50));
-                painter.drawText(0, ly, vizW, lrH, Qt::AlignVCenter,
-                                 "Cluster — 802.11 node category:");
-                ly += lrH;
-                ly = drawSwatches(0, ly, vizW, {
-                    {"Access Points",       QColor( 52, 152, 219)},
-                    {"Management",          QColor(230, 126,  34)},
-                    {"Data Stations",       QColor( 39, 174,  96)},
-                    {"Broadcast/Multicast", QColor(200, 160,  64)},
-                }, mm(38));
-
-                ly += mm(2);
-
-                /* RSSI signal quality (node + edge colour) */
-                painter.setFont(lgBold);
-                painter.setPen(QColor(50, 50, 50));
-                painter.drawText(0, ly, vizW, lrH, Qt::AlignVCenter,
-                                 "Node & edge colour — Signal quality (RSSI):");
-                ly += lrH;
-                {
-                    const auto &wt = m_wifiThresholdGroups[m_activeWifiThresholdGroup];
-                    ly = drawSwatches(0, ly, vizW, {
-                        {QString("Excellent (≥ %1 dBm)").arg(wt.rssi_excellent),                        QColor(  0, 200,   0)},
-                        {QString("Good      (%1..%2)")  .arg(wt.rssi_good).arg(wt.rssi_excellent - 1),  QColor(160, 220,   0)},
-                        {QString("Fair      (%1..%2)")  .arg(wt.rssi_fair).arg(wt.rssi_good - 1),       QColor(255, 165,   0)},
-                        {QString("Poor      (< %1 dBm)").arg(wt.rssi_fair),                             QColor(220,  50,  50)},
-                        {"No signal",                                                                    QColor(160, 160, 160)},
-                    }, mm(40));
-                }
-
-            } else {
-                /* ── Normal mode: node colour + edge colour sections ── */
-
-                /* Node colour section */
-                {
-                    QString modeLabel;
-                    switch (nodeCM) {
-                        case GraphWidget::NODECOLOR_SERVICE:  modeLabel = "Node colour — Service / Port:"; break;
-                        case GraphWidget::NODECOLOR_ROLE:     modeLabel = "Node colour — Host Role:";      break;
-                        case GraphWidget::NODECOLOR_PROTOCOL: modeLabel = "Node colour — Protocol:";       break;
-                        case GraphWidget::NODECOLOR_FUNCTION: modeLabel = "Node colour — Function:";       break;
-                    }
-                    painter.setFont(lgBold);
-                    painter.setPen(QColor(50, 50, 50));
-                    painter.drawText(0, ly, vizW, lrH, Qt::AlignVCenter, modeLabel);
-                    ly += lrH;
-
-                    switch (nodeCM) {
-                        case GraphWidget::NODECOLOR_SERVICE: {
-                            auto services = m_graphWidget->legendServicesForPDF();
-                            if (services.isEmpty()) {
-                                painter.setFont(lgFont); painter.setPen(Qt::black);
-                                painter.drawText(0, ly, vizW, lrH, Qt::AlignVCenter, "(no named services in current data)");
-                                ly += lrH;
-                            } else {
-                                ly = drawSwatches(0, ly, vizW, services, mm(22));
-                            }
-                            break;
-                        }
-                        case GraphWidget::NODECOLOR_ROLE: {
-                            QList<QPair<QString,QColor>> roles = {
-                                {"Internal (RFC1918)", QColor(41,  98, 163)},
-                                {"External (Public)",  QColor(180, 55,  35)},
-                                {"Broadcast/Multicast",QColor(160,110,  10)},
-                                {"MAC address",        QColor(110, 55, 155)},
-                            };
-                            ly = drawSwatches(0, ly, vizW, roles, mm(34));
-                            break;
-                        }
-                        case GraphWidget::NODECOLOR_PROTOCOL: {
-                            ly = drawSwatches(0, ly, vizW, collectProtocols(), mm(22));
-                            break;
-                        }
-                        case GraphWidget::NODECOLOR_FUNCTION: {
-                            QList<QPair<QString,QColor>> fns = {
-                                {"Remote (RDP/VNC/Citrix)",    QColor(180, 30, 30)},
-                                {"Interactive (SSH/Telnet)",   QColor(210,100, 10)},
-                                {"Messaging (SIP/XMPP/IRC)",   QColor( 15,155,130)},
-                                {"Filetransfer (SMB/NFS/FTP)", QColor( 30,155, 65)},
-                                {"Other / uncategorised",      QColor(150,150,150)},
-                            };
-                            ly = drawSwatches(0, ly, vizW, fns, mm(34));
-                            break;
-                        }
-                    }
-                }
-
-                ly += mm(2);
-
-                /* Edge colour section */
-                {
-                    QString modeLabel;
-                    switch (edgeCM) {
-                        case GraphWidget::COLOR_PROTOCOL:
-                            modeLabel = "Edge colour — Protocol:"; break;
-                        case GraphWidget::COLOR_TCP_HEALTH:
-                            modeLabel = "Edge colour — TCP Quality Score:"; break;
-                        case GraphWidget::COLOR_EXPERT:
-                            modeLabel = "Edge colour — Wireshark Expert Info:"; break;
-                        case GraphWidget::COLOR_ANOMALY:
-                            modeLabel = "Edge colour — Anomaly Score:"; break;
-                        case GraphWidget::COLOR_RESPONSE_TIME:
-                            modeLabel = "Edge colour — Response Time:"; break;
-                        case GraphWidget::COLOR_THROUGHPUT:
-                            modeLabel = "Edge colour — Throughput:"; break;
-                        case GraphWidget::COLOR_HIGH_RISK:
-                            modeLabel = "Edge colour — High Risk:"; break;
-                        case GraphWidget::COLOR_TCP_WINDOW:
-                            modeLabel = "Edge colour — TCP Window:"; break;
-                    }
-                    painter.setFont(lgBold);
-                    painter.setPen(QColor(50, 50, 50));
-                    painter.drawText(0, ly, vizW, lrH, Qt::AlignVCenter, modeLabel);
-                    ly += lrH;
-
-                    switch (edgeCM) {
-                        case GraphWidget::COLOR_PROTOCOL:
-                            ly = drawSwatches(0, ly, vizW, collectProtocols(), mm(22));
-                            break;
-                        case GraphWidget::COLOR_TCP_HEALTH:
-                            ly = drawSwatches(0, ly, vizW, {
-                                {"Excellent (80+)",   QColor( 39,174, 96)},
-                                {"Good (60–79)",      QColor(160,210, 40)},
-                                {"Fair (40–59)",      QColor(230,126, 34)},
-                                {"Poor (<40)",        QColor(231, 76, 60)},
-                                {"Not TCP",           QColor(160,160,160)},
-                            }, mm(30));
-                            break;
-                        case GraphWidget::COLOR_EXPERT:
-                            ly = drawSwatches(0, ly, vizW, {
-                                {"Error",             QColor(231, 76, 60)},
-                                {"Warning",           QColor(230,126, 34)},
-                                {"Note",              QColor(241,196, 15)},
-                                {"None / chat",       QColor( 39,174, 96)},
-                            }, mm(26));
-                            break;
-                        case GraphWidget::COLOR_ANOMALY:
-                            ly = drawSwatches(0, ly, vizW, {
-                                {"Clean (≤0.12)",       QColor( 39,174, 96)},
-                                {"Noteworthy (≤0.30)",  QColor(241,196, 15)},
-                                {"Suspicious (≤0.55)",  QColor(230,126, 34)},
-                                {"Anomalous (>0.55)",   QColor(231, 76, 60)},
-                            }, mm(32));
-                            break;
-                        case GraphWidget::COLOR_RESPONSE_TIME:
-                            ly = drawSwatches(0, ly, vizW, {
-                                {"Unavailable",    QColor(160,160,160)},
-                                {"Fast",           QColor( 39,174, 96)},
-                                {"Moderate",       QColor(130,200, 60)},
-                                {"Slow",           QColor(241,196, 15)},
-                                {"Very slow",      QColor(230,126, 34)},
-                                {"Unacceptable",   QColor(231, 76, 60)},
-                            }, mm(26));
-                            break;
-                        case GraphWidget::COLOR_THROUGHPUT:
-                            ly = drawSwatches(0, ly, vizW, {
-                                {"Unknown",        QColor(160,160,160)},
-                                {"<10 KB/s",       QColor( 52,152,219)},
-                                {"10–100 KB/s",    QColor( 39,174, 96)},
-                                {"100 KB–1 MB/s",  QColor(241,196, 15)},
-                                {"1–10 MB/s",      QColor(230,126, 34)},
-                                {">10 MB/s",       QColor(231, 76, 60)},
-                            }, mm(26));
-                            break;
-                        case GraphWidget::COLOR_HIGH_RISK:
-                            ly = drawSwatches(0, ly, vizW, {
-                                {"Critical (Telnet/VNC/FTP/X11)", QColor(185, 20, 20)},
-                                {"VPN / TOR",                     QColor(120, 50,175)},
-                                {"High (RDP / WinRM)",            QColor(205, 80, 10)},
-                                {"Elevated (SSH / SNMP)",         QColor(185,150, 10)},
-                                {"Normal",                        QColor(140,140,140)},
-                            }, mm(26));
-                            break;
-                        case GraphWidget::COLOR_TCP_WINDOW:
-                            ly = drawSwatches(0, ly, vizW, {
-                                {"No stall  (>= 32 KB)", QColor( 39,174, 96)},
-                                {"Mild      (8-32 KB)",  QColor(130,200, 60)},
-                                {"Moderate  (4-8 KB)",   QColor(241,196, 15)},
-                                {"Constrained (< 4 KB)", QColor(230,126, 34)},
-                                {"Zero-window stall",    QColor(231, 76, 60)},
-                            }, mm(30));
-                            break;
-                    }
-                }
-            }
-
-            ly += mm(2);
-
-            /* ── Edge thickness (always) ── */
-            painter.setFont(lgFont);
-            painter.setPen(QPen(QColor(80,80,80), mm(0.4)));
-            painter.drawLine(0,     ly + lrH/2, mm(10), ly + lrH/2);
-            painter.setPen(QPen(QColor(80,80,80), mm(2.0)));
-            painter.drawLine(mm(12),ly + lrH/2, mm(26), ly + lrH/2);
-            painter.setPen(Qt::black);
-            painter.drawText(mm(28), ly, vizW - mm(28), lrH, Qt::AlignVCenter,
-                             "Edge thickness: relative traffic volume");
-            ly += lrH;
-            Q_UNUSED(ly);
-        } else {
-            /* Table view — render the connection table in the left area */
-            int legendH = mm(14);
-            int vizAreaH = contentH - legendH - mm(3);
-
-            QFont thf("Helvetica", 8, QFont::Bold);
-            QFont tf("Courier", 7);
-            QFontMetrics thfm(thf, &writer);
-            QFontMetrics tfm(tf, &writer);
-            int rowH = tfm.height() + mm(1.2);
-
-            int pad = mm(1);
-            int uw  = vizW - 2 * pad;
-            int cSrc  = (int)(uw * 0.25);
-            int cDst  = (int)(uw * 0.25);
-            int cProto = mm(20);
-            int cTrans = mm(16);
-            int cPkts = (int)(uw * 0.14);
-            int cBytes = uw - cSrc - cDst - cProto - cTrans - cPkts;
-
-            int ty = headerY;
-            /* Header */
-            int hrH = thfm.height() + mm(1.8);
-            painter.setPen(Qt::NoPen);
-            painter.setBrush(QColor(55, 55, 55));
-            painter.drawRect(0, ty, vizW, hrH);
-            painter.setFont(thf);
-            painter.setPen(Qt::white);
-            int tx = pad;
-            int tvc = ty + (hrH - thfm.height()) / 2;
-            painter.drawText(tx, tvc, cSrc,  hrH, Qt::AlignVCenter, "Source");   tx += cSrc;
-            painter.drawText(tx, tvc, cDst,  hrH, Qt::AlignVCenter, "Destination"); tx += cDst;
-            painter.drawText(tx, tvc, cProto,hrH, Qt::AlignVCenter, "Protocol"); tx += cProto;
-            painter.drawText(tx, tvc, cTrans,hrH, Qt::AlignVCenter, "Transport"); tx += cTrans;
-            painter.drawText(tx, tvc, cPkts - pad, hrH, Qt::AlignVCenter | Qt::AlignRight, "Packets"); tx += cPkts;
-            painter.drawText(tx, tvc, cBytes - pad,hrH, Qt::AlignVCenter | Qt::AlignRight, "Bytes");
-            ty += hrH;
-
-            /* Data rows */
-            painter.setFont(tf);
-            int rowCount = 0;
-            int maxRows  = (vizAreaH - hrH) / rowH;
-            for (int i = 0; i < m_pairListWidget->count() && rowCount < maxRows; i++) {
-                QListWidgetItem *it = m_pairListWidget->item(i);
-                if (!it) continue;
-                comm_pair_t *pair = (comm_pair_t *)it->data(Qt::UserRole).value<void*>();
-                if (!pair) continue;
-
-                if (rowCount % 2 == 0) {
-                    painter.setPen(Qt::NoPen);
-                    painter.setBrush(QColor(242, 242, 242));
-                    painter.drawRect(0, ty, vizW, rowH);
-                }
-                painter.setPen(Qt::black);
-                tx = pad;
-                QString src = pair->resolved_src ? QString::fromUtf8(pair->resolved_src)
-                                                  : QString::fromUtf8(pair->src_addr);
-                QString dst = pair->resolved_dst ? QString::fromUtf8(pair->resolved_dst)
-                                                  : QString::fromUtf8(pair->dst_addr);
-                QString proto = pair->top_protocol ? QString::fromUtf8(pair->top_protocol) : "—";
-                bool hasTcp = false, hasUdp = false;
-                if (pair->dst_ports) {
-                    GHashTableIter it2; gpointer k, v;
-                    g_hash_table_iter_init(&it2, pair->dst_ports);
-                    while (g_hash_table_iter_next(&it2, &k, &v)) {
-                        port_stats_t *ps = (port_stats_t *)v;
-                        if (ps) { hasTcp |= (ps->is_tcp == TRUE); hasUdp |= (ps->is_udp == TRUE); }
-                    }
-                }
-                QString transport = hasTcp && hasUdp ? "TCP+UDP" : hasTcp ? "TCP" : hasUdp ? "UDP" : "—";
-                painter.drawText(tx, ty, cSrc,         rowH, Qt::AlignVCenter, src);    tx += cSrc;
-                painter.drawText(tx, ty, cDst,         rowH, Qt::AlignVCenter, dst);    tx += cDst;
-                painter.drawText(tx, ty, cProto,       rowH, Qt::AlignVCenter, proto);  tx += cProto;
-                painter.drawText(tx, ty, cTrans,       rowH, Qt::AlignVCenter, transport); tx += cTrans;
-                painter.drawText(tx, ty, cPkts - pad,  rowH, Qt::AlignVCenter | Qt::AlignRight,
-                                 QString::number(pair->packet_count)); tx += cPkts;
-                painter.drawText(tx, ty, cBytes - pad, rowH, Qt::AlignVCenter | Qt::AlignRight,
-                                 QString::number(pair->byte_count));
-                ty += rowH;
-                rowCount++;
-            }
-            painter.setPen(QPen(QColor(180, 180, 180), mm(0.2)));
-            painter.setBrush(Qt::NoBrush);
-            painter.drawRect(0, headerY, vizW, ty - headerY);
-
-            /* Protocol legend */
-            drawProtocolLegend(0, headerY + vizAreaH + mm(3), vizW);
-        }
-
-        /* ── Pair list (right column) ── */
-        drawPairList(listX, headerY, listW, contentH);
-
-        /* ── "Comm Pair List" label above the pair list ── */
-        {
-            QFont lblFont("Helvetica", 8, QFont::Bold);
-            painter.setFont(lblFont);
-            painter.setPen(QColor(70, 70, 70));
-            QFontMetrics lblfm(lblFont, &writer);
-            /* Draw it just above the list — headerY is where the list starts, label fits in the small gap */
-            painter.drawText(listX, headerY - lblfm.height() - mm(1), listW, lblfm.height(),
-                             Qt::AlignHCenter, "Communication Pairs");
-        }
-    }
-    drawFooter(2);
-
-    /* ═══════════════════════════════════════════════════════════════════
-     * PAGE 3 — EXPLANATION
-     * ═══════════════════════════════════════════════════════════════════ */
-    writer.newPage();
-    painter.fillRect(0, 0, pageW, pageH, Qt::white);
-    {
-        int y = drawPageHeader();
-
-        QFont h1Font("Helvetica", 14, QFont::Bold);
-        QFont h2Font("Helvetica", 10, QFont::Bold);
-        QFont bodyFont("Helvetica", 9);
-
-        auto drawH1 = [&](const QString &text) {
-            painter.setFont(h1Font);
-            painter.setPen(QColor(30, 30, 30));
-            QFontMetrics fm(h1Font, &writer);
-            painter.drawText(0, y, pageW, fm.height() + mm(1), Qt::AlignLeft, text);
-            y += fm.height() + mm(3);
-            painter.setPen(QPen(QColor(160, 160, 160), mm(0.3)));
-            painter.drawLine(0, y - mm(1), pageW, y - mm(1));
-            y += mm(2);
-        };
-
-        auto drawH2 = [&](const QString &text) {
-            painter.setFont(h2Font);
-            painter.setPen(QColor(40, 80, 130));
-            QFontMetrics fm(h2Font, &writer);
-            y += mm(3);
-            painter.drawText(0, y, pageW, fm.height(), Qt::AlignLeft, text);
-            y += fm.height() + mm(2);
-        };
-
-        auto drawBody = [&](const QString &text) {
-            painter.setFont(bodyFont);
-            painter.setPen(Qt::black);
-            QRect r(0, y, pageW, pageH - y - mm(15));
-            QRect bound;
-            painter.drawText(r, Qt::AlignLeft | Qt::TextWordWrap, text, &bound);
-            y = bound.bottom() + mm(2);
-        };
-
-        auto drawBullet = [&](const QString &text) {
-            drawBody("\u2022  " + text);
-        };
-
-        /* ─── General section ─── */
-        drawH1("About This Report");
-
-        drawBody(QString(
-            "This PacketCircle report was generated on %1 and captures the state of the "
-            "analysis at the time the PDF button was clicked. It shows the top %2 communication "
-            "pairs ranked by %3, extracted from the currently active Wireshark capture. "
-            "Any Wireshark display filter in effect at the time of generation is reflected in the data.")
-            .arg(nowStr)
-            .arg(m_topN)
-            .arg(m_useBytes ? "byte volume" : "packet count"));
-
-        /* ─── View-specific section ─── */
-        if (currentView == 0) {
-            /* Circle view */
-            drawH2("Circle View — How to Read It");
-            drawBody("The circle diagram on page 2 places each network endpoint (host or MAC address) "
-                     "as a node on a circle. A line between two nodes indicates that communication was "
-                     "observed between those hosts in the captured traffic.");
-            drawBullet("Line colour indicates the dominant application-layer protocol of that flow "
-                       "(e.g. TCP = light green, UDP = pastel orange, ARP = sky blue, ICMP = pale turquoise). "
-                       "When both TCP and UDP are present on the same pair the line is drawn with a "
-                       "dashed alternating pattern.");
-            drawBullet("Line thickness (when enabled) is proportional to the traffic volume — "
-                       "thicker lines carry more packets or bytes relative to the other pairs shown.");
-            drawBullet("Node colour reflects the dominant protocol of all connections for that host.");
-            drawBullet("Node labels show the IP address or resolved hostname. Hover in the live UI "
-                       "to highlight all connections for that host.");
-        } else if (currentView == 2) {
-            /* Graph view */
-            drawH2("Graph View — How to Read It");
-            drawBody("The force-directed graph on page 2 arranges hosts as nodes with edges "
-                     "representing observed communication. Unlike the circle view the layout is "
-                     "computed by a physics simulation that pulls heavily connected nodes together "
-                     "and pushes unrelated nodes apart, revealing clusters of related infrastructure.");
-            drawBullet("Node colour encodes the selected node colour mode: Service / Port assigns "
-                       "a distinct colour per well-known service (HTTPS, SSH, DNS, …); Role "
-                       "distinguishes internal RFC1918 hosts from external public addresses; "
-                       "Protocol uses the same palette as the Circle view.");
-            drawBullet("Edge thickness reflects the relative volume of traffic on that link. "
-                       "Thin edges carry little traffic; thick edges are high-volume flows.");
-            drawBullet("Anomaly scoring evaluates each connection against configurable thresholds "
-                       "for packet rate, byte volume, connection duration, protocol mix, and port "
-                       "count. High anomaly scores (warmer colours) may indicate port scans, "
-                       "data exfiltration, or malfunctioning applications.");
-
-            drawH2("Graph Threshold Groups");
-            drawBody("Three built-in threshold profiles are provided: Default (balanced), "
-                     "Strict (flags more connections as anomalous), and Tolerant (only flags "
-                     "extreme outliers). Custom groups can be created in Settings → Graph Thresholds. "
-                     "The active group at report time was: " +
-                     (m_activeThresholdGroup >= 0 && m_activeThresholdGroup < m_thresholdGroups.size()
-                         ? m_thresholdGroups[m_activeThresholdGroup].name
-                         : QString("Default")) + ".");
-        } else {
-            /* Table view */
-            drawH2("Table View — How to Read It");
-            drawBody("The connection table on page 2 lists each directional communication pair "
-                     "as a separate row, sorted by the selected metric (packets or bytes). "
-                     "Each row represents all traffic observed from one host to another.");
-            drawBullet("Source / Destination: the IP address or resolved hostname of each endpoint. "
-                       "Resolved names come from Wireshark's name resolution settings.");
-            drawBullet("Protocol: the dominant application-layer protocol for that pair, "
-                       "determined by the highest-frequency port and the Wireshark dissector match.");
-            drawBullet("Transport: TCP, UDP, or TCP+UDP when both were seen on the same host pair.");
-            drawBullet("Packets / Bytes: total counts in the direction Source → Destination.");
-            drawBullet("Right-click any row in the live UI to apply a Wireshark display filter, "
-                       "follow a TCP stream, open protocol info dialogs, or view transport statistics.");
-        }
-
-        /* ─── Common section ─── */
-        drawH2("Communication Pair List (Right Column)");
-        drawBody("The pair list on the right side of page 2 shows all pairs in the same order "
-                 "as the main view. Each entry is labelled src \u2192 dst with the top protocol "
-                 "and total packet count. Use this as a quick reference index when correlating "
-                 "the visual with specific host pairs.");
-
-        drawH2("Filters and Scope");
-        drawBullet(QString("Top-N setting at report time: Top %1 pairs.").arg(m_topN));
-        drawBullet(QString("Metric: ranked by %1.").arg(m_useBytes ? "byte volume" : "packet count"));
-        drawBullet(QString("Mode: %1.").arg(m_useMAC ? "MAC / Layer-2 mode" : "IP / Layer-3 mode"));
-        drawBody("If a Wireshark display filter was active when the PDF was generated, only packets "
-                 "matching that filter are reflected in the counts shown. To regenerate with the "
-                 "full capture, clear the filter, click Reload, then click PDF again.");
-
-        /* ─── Footer note ─── */
-        QFont noteFont("Helvetica", 7);
-        painter.setFont(noteFont);
-        painter.setPen(QColor(130, 130, 130));
-        painter.drawText(0, pageH - mm(20), pageW, mm(10), Qt::AlignCenter | Qt::TextWordWrap,
-                         "PacketCircle is a free open-source Wireshark plugin. "
-                         "Source code and latest release: https://github.com/netwho/PacketCircle");
-    }
-    drawFooter(3);
-
-    painter.end();
-
     QMessageBox::information(this, "PDF Saved", QString("Report saved to:\n%1").arg(filePath));
 }
 
