@@ -134,7 +134,7 @@ No workaround is needed with v0.5.3 or later. If you are still on an older relea
 
 **Cause:** Binaries built on Ubuntu 24.04 (glibc 2.39) referenced C23 glibc variants. This was fixed in v0.4.4 with a `glibc_compat.c` shim.
 
-**Fix:** Install v.0.4.4 or later (current release is v.0.6.2).
+**Fix:** Install v.0.4.4 or later (current release is v.0.6.4).
 
 ---
 
