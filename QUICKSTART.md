@@ -59,7 +59,7 @@ Go to **Tools → PacketCircle**. The PacketCircle window opens alongside Wiresh
 | **Select** rows in the list (Ctrl/Cmd/Shift-click) | Selected pairs turn orange on the circle |
 | **Click "Filter"** | Apply a Wireshark display filter for the selected pairs |
 | **Click "Clear Filter"** | Remove the display filter |
-| **Click "PDF"** | Export a PDF report: Summary, Detailed or Field guide |
+| **Click "PDF"** | Export the Detailed PDF report (A4 or US Legal, choose the sections) |
 
 ---
 
@@ -98,7 +98,7 @@ Switch to **Graph** view for a topology-based perspective:
 - **Isolate a conversation**: Right-click the pair list → Select None, check the pair you want, click Filter — Wireshark zooms in on that conversation.
 - **Bidirectional filtering**: Click the ↔ arrow on a pair row to cycle to → (A→B only) or ← (B→A only) before applying the filter.
 - **Wi-Fi captures**: If your capture is from a wireless monitor interface, the circle color-codes connections by RSSI signal quality.
-- **PDF report**: Click **PDF** at any time and pick **Summary** (the circle plus an "At a glance" page), **Detailed** (capture facts, hosts, IP pairs, ports, protocols, TCP analysis and Expert findings, one section per page) or **Field guide** (Detailed plus "how to read" notes and a glossary). Switch sections on or off in the same dialog (the optional **Cryptography (EC / P-256)** section is off by default); set the cover fields in **Settings → Configure Reports…**.
+- **PDF report**: Click **PDF** at any time, switch **A4** or **US Legal**, untick the sections you do not need and save. The Detailed report has capture facts, hosts, IP pairs, ports, protocols, TCP analysis and Expert findings, one section per page (the optional **Cryptography (EC / P-256)** section is off by default). Cover fields are set in **Settings → Configure Reports…**.
 - **Graph view**: Switch to Graph → Hierarchical to instantly see if any client is bypassing gateways. Use Anomaly Score edge coloring to find port scans and exfiltration at a glance, or TCP Quality to find struggling TCP connections.
 - **Why is it slow?**: Open a connection, click **Score** to see which penalties lowered its TCP Quality, then **Compare** it with a healthy conversation to the same server.
 - **Select pairs**: Right-click the pair list to Select All, Select None, or Invert Selection — then click Filter to apply a Wireshark display filter for exactly those conversations.

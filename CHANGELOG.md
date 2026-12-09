@@ -52,7 +52,7 @@ All notable changes to PacketCircle will be documented in this file.
 ### Process name
 - The **conversation (connection) panel** now shows the **process** on the capturing host behind a
   conversation ("Process: curl (pid 3321)") when the capture carries process information. Several
-  processes are listed together (macOS also attributes some packets to `kernel_task`). Hidden when the
+  processes are listed together (macOS also attributes some packets to `kernel_task`, which is hidden when a real process is listed). Hidden when the
   capture has none.
 - How to capture it on macOS: Wireshark's own tools (dumpcap, tshark) drop the PKTAP metadata, Apple's
   tcpdump keeps it: `sudo /usr/sbin/tcpdump -i pktap,en1 -P -w capture.pcapng`. Wireshark shows it as
@@ -74,11 +74,16 @@ All notable changes to PacketCircle will be documented in this file.
   signature algorithm could show the last entry of the ClientHello's offered list; both now come from
   the ServerHello / ServerKeyExchange. Certificate chains are found again with Wireshark 5.
 
+### PDF dialog
+- The PDF dialog no longer asks for a report type: the report is always the **Detailed** one; the sections are
+  still ticked or unticked in the dialog. Paper size is a two-button switch (**A4** | **US Legal**) instead of a
+  drop-down.
+
 ### Testing
 - `PC_UI_AUTOTEST=1` together with `PC_REPORT_AUTOTEST=<folder>` also saves pictures of the window
   with names and with addresses, the connection panel and the TCP Stats dialog of the busiest TCP
   conversation, then quits. `PC_AUTOTEST_PAIR=<address>` picks the conversation and
-  `PC_AUTOTEST_TLS=1` also saves the TLS Information dialog.
+  `PC_AUTOTEST_TLS=1` also saves the TLS Information dialog; `PC_AUTOTEST_PDFDLG=<file.png>` saves the PDF dialog.
 
 ## [0.6.3] - 2026-12-08 — New PDF report (modelled on PacketCircle Native)
 

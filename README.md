@@ -55,7 +55,7 @@
 | **Smart search** | Search by IP, CIDR, port (`TCP 443`), protocol keyword (`TLS`, `SSH`, `SNMP`, …), or any Wireshark display filter |
 | **Wireshark integration** | Apply display filters, follow TCP streams, open throughput/RTT graphs — all from within PacketCircle |
 | **ntopng & Malcolm/Arkime** | One-click send to ntopng or upload PCAP to Malcolm/Arkime with automatic Arkime session filter |
-| **PDF reports** | Summary, Detailed or Field guide: capture facts (with SHA-256), the circle, top hosts and IP pairs, ports, protocols, TCP analysis (RTT, retransmissions, quality grades, conversations to look at first), Expert findings and an optional EC / P-256 cryptography section, with contents and page numbers |
+| **PDF report** | Detailed report, A4 or US Legal, sections on or off: capture facts (with SHA-256), the circle, top hosts and IP pairs, ports, protocols, TCP analysis (RTT, retransmissions, quality grades, conversations to look at first), Expert findings and an optional EC / P-256 cryptography section, with contents and page numbers |
 | **Cross-platform** | macOS Universal Binary (Intel + Apple Silicon), Linux x86_64, Windows x86_64 — Wireshark 4.x and 5.0 |
 
 ---
@@ -186,7 +186,7 @@ Then run the installer for your platform from the `installer/` directory:
 All installers offer two **versions** and two **feature sets**:
 
 **Version:**
-- `v.0.6.4` (latest, default — just press Enter) — TCP Stats with six charts, host names from the capture, legend with the real protocols found, EC / P-256 detection in TLS Information and reports, process name of the capturing host; PDF reports (Summary / Detailed / Field guide), Wireshark 5.0 support, native-style Circle view with docked connection panel, TCP Quality score, Expert Info, Follow TCP / TCP Details / TCP Stats, compare conversations, protocol button for detected protocols
+- `v.0.6.4` (latest, default — just press Enter) — TCP Stats with six charts, host names from the capture, legend with the real protocols found, EC / P-256 detection in TLS Information and reports, process name of the capturing host; the PDF report (Detailed, A4 or US Legal, sections on or off), Wireshark 5.0 support, native-style Circle view with docked connection panel, TCP Quality score, Expert Info, Follow TCP / TCP Details / TCP Stats, compare conversations, protocol button for detected protocols
 - `v.0.4.7` — stable legacy release (Wireshark 4.x only)
 
 **Feature set** (v.0.6.4 only):

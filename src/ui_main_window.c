@@ -1249,7 +1249,7 @@ void MainWindow::createControls()
     m_savePDFBtn = makeActionBtn("PDF");
     m_savePDFBtn->setIcon(pcOutlineIcon("pdf", iconClr));
     m_savePDFBtn->setIconSize(iconSz);
-    m_savePDFBtn->setToolTip("Save a PDF report: Summary, Detailed or Field guide");
+    m_savePDFBtn->setToolTip("Save a PDF report (Detailed, choose the sections)");
     m_sendToNtopBtn = makeActionBtn("Send to NTOP");
     m_sendToNtopBtn->setIcon(pcOutlineIcon("send", iconClr));
     m_sendToNtopBtn->setIconSize(iconSz);
@@ -3180,7 +3180,7 @@ void MainWindow::onHelpClicked()
         "&bull; <b>Filter</b>: Apply selected pairs as a Wireshark display filter (directional &mdash; filters by exact source&rarr;destination)<br/>"
         "&bull; <b>Clear</b>: Select all pairs, clear the Wireshark display filter, and show all packets<br/>"
         "&bull; <b>Reload</b>: Re-analyze current capture file (respects active Wireshark display filter)<br/>"
-        "&bull; <b>PDF</b>: Export a PDF report (Summary, Detailed or Field guide) with capture facts, the circle, conversations, TCP quality and Expert findings. Paper size and cover page fields are configured in <b>Settings &rarr; Configure Reports&hellip;</b>"
+        "&bull; <b>PDF</b>: Export a PDF report with capture facts, the circle, conversations, TCP quality and Expert findings. Cover page fields are configured in <b>Settings &rarr; Configure Reports&hellip;</b>"
         "</p>"
 
         "<h3>Search & Highlighting:</h3>"
@@ -3316,13 +3316,9 @@ void MainWindow::onHelpClicked()
         "</p>"
 
         "<h3>PDF Export:</h3>"
-        "<p style='font-weight: normal;'>Click the <b>PDF</b> button, choose a report type and the sections, then save:</p>"
-        "<p style='margin-left: 0; padding-left: 0; font-weight: normal;'>"
-        "&bull; <b>Summary</b>: cover, the circle and an &ldquo;At a glance&rdquo; page (capture facts, top hosts, protocols, busiest conversations, TCP health, Expert findings)<br/>"
-        "&bull; <b>Detailed</b>: one section per page &mdash; capture file summary (with SHA-256), circle, top hosts, top IP pairs with TCP grade, port analysis, protocols, TCP analysis (RTT, retransmissions, grades, receive windows, conversations to look at first) and Expert findings<br/>"
-        "&bull; <b>Field guide</b>: the detailed report plus a &ldquo;how to read&rdquo; note on every section and a glossary"
-        "</p>"
-        "<p style='font-weight: normal;'>Reports are portrait A4 or US Legal with a contents page and page numbers. Paper size and the cover fields "
+        "<p style='font-weight: normal;'>Click the <b>PDF</b> button, switch <b>A4</b> or <b>US Legal</b>, untick the sections you do not need, then save. "
+        "The report is one section per page: capture file summary (with SHA-256), circle, top hosts, top IP pairs with TCP grade, port analysis, protocols, TCP analysis, Expert findings and, if ticked, <b>Cryptography (EC / P-256)</b>.</p>"
+        "<p style='font-weight: normal;'>The report has a contents page and page numbers. The cover fields "
         "(Company Name, Prepared by, Project, Comments) are set in <b>Settings &rarr; Configure Reports&hellip;</b>; "
         "settings are saved in <code>~/.PacketCircle/settings.ini</code>.</p>"
 
@@ -3725,6 +3721,7 @@ void MainWindow::writeAutotestShots(const QString &dir, bool quitAfter)
                         g_pcTlsShotPath = QString("%1/%2_tlsinfo_ws%3.png").arg(dir, base).arg(ws);
                         m_connectionPopup->autotestTls();     /* blocks until the dialog closes itself */
                     }
+                    if (g_getenv("PC_AUTOTEST_PDFDLG")) onSavePDFClicked();   /* saves the dialog picture, then rejects it */
                     if (quitAfter) QCoreApplication::quit();
                 });
             });
@@ -3747,18 +3744,25 @@ void MainWindow::onSavePDFClicked()
             "QPushButton:hover { background:#444; }");
     }
     QVBoxLayout *main = new QVBoxLayout(&dlg);
-    QFormLayout *form = new QFormLayout;
-    QComboBox *kindCombo = new QComboBox;
-    for (int k = 0; k < PC_REPORT_KIND_COUNT; k++) kindCombo->addItem(pc_report_kind_name(k));
-    kindCombo->setCurrentIndex(qBound(0, m_reportKind, PC_REPORT_KIND_COUNT - 1));
-    QComboBox *paperCombo = new QComboBox;
-    paperCombo->addItem("A4  (210 × 297 mm)");
-    paperCombo->addItem("Legal  (8.5 × 14 in)");
-    paperCombo->setCurrentIndex(m_reportPaperSize);
-    form->addRow("Report type:", kindCombo);
-    form->addRow("Paper size:", paperCombo);
-    main->addLayout(form);
-    QLabel *kindDetail = new QLabel;
+    /* The report is always the Detailed one; sections can be switched on or off below */
+    QHBoxLayout *paperRow = new QHBoxLayout;
+    paperRow->addWidget(new QLabel("Paper size:"));
+    QPushButton *a4Btn = new QPushButton("A4");
+    QPushButton *legalBtn = new QPushButton("US Legal");
+    for (QPushButton *b : {a4Btn, legalBtn}) {
+        b->setCheckable(true);
+        b->setAutoExclusive(true);
+        b->setMinimumWidth(80);
+        b->setStyleSheet("QPushButton:checked { background:#2d5fa8; color:white; border:1px solid #4a7fd0; }");
+    }
+    (m_reportPaperSize == 1 ? legalBtn : a4Btn)->setChecked(true);
+    a4Btn->setToolTip("210 × 297 mm, portrait");
+    legalBtn->setToolTip("8.5 × 14 in, portrait");
+    paperRow->addWidget(a4Btn);
+    paperRow->addWidget(legalBtn);
+    paperRow->addStretch(1);
+    main->addLayout(paperRow);
+    QLabel *kindDetail = new QLabel("Detailed report: one section per page. Untick the sections you do not need.");
     kindDetail->setWordWrap(true);
     kindDetail->setStyleSheet("color: gray;");
     main->addWidget(kindDetail);
@@ -3769,7 +3773,14 @@ void MainWindow::onSavePDFClicked()
     for (int s = 0; s < PCR_COUNT; s++) {
         secChecks[s] = new QCheckBox(pc_report_section_title(s));
         secChecks[s]->setChecked(s != PCR_CRYPTO);   /* Cryptography is opt-in */
-        secGrid->addWidget(secChecks[s], s / 2, s % 2);
+    }
+    {   /* only the sections of the Detailed report, laid out in two columns */
+        int n = 0;
+        for (int s = 0; s < PCR_COUNT; s++) {
+            if (!pc_report_section_in_kind(s, PC_REPORT_DETAILED)) { secChecks[s]->setVisible(false); continue; }
+            secGrid->addWidget(secChecks[s], n / 2, n % 2);
+            n++;
+        }
     }
     main->addWidget(secBox);
     QLabel *coverNote = new QLabel("Cover fields (company, prepared by, project, comments): "
@@ -3778,12 +3789,6 @@ void MainWindow::onSavePDFClicked()
     coverNote->setStyleSheet("color: gray;");
     main->addWidget(coverNote);
 
-    auto updateKind = [&](int k) {
-        kindDetail->setText(pc_report_kind_detail(k));
-        for (int s = 0; s < PCR_COUNT; s++) secChecks[s]->setEnabled(pc_report_section_in_kind(s, k));
-    };
-    connect(kindCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), &dlg, updateKind);
-    updateKind(kindCombo->currentIndex());
 
     QDialogButtonBox *buttons = new QDialogButtonBox(QDialogButtonBox::Cancel);
     QPushButton *saveBtn = buttons->addButton("Save PDF…", QDialogButtonBox::AcceptRole);
@@ -3791,14 +3796,19 @@ void MainWindow::onSavePDFClicked()
     connect(buttons, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
     connect(buttons, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
     main->addWidget(buttons);
+    if (const char *shotPath = g_getenv("PC_AUTOTEST_PDFDLG")) {   /* test hook: save a picture of this dialog */
+        const QString p = QString::fromUtf8(shotPath);
+        QTimer::singleShot(600, &dlg, [&dlg, p]() { dlg.grab().save(p); dlg.reject(); });
+    }
     if (dlg.exec() != QDialog::Accepted)
         return;
 
     PcReportOptions opt;
-    opt.kind  = kindCombo->currentIndex();
-    opt.paper = paperCombo->currentIndex();
-    for (int s = 0; s < PCR_COUNT; s++) opt.include[s] = secChecks[s]->isChecked();
-    m_reportKind      = opt.kind;
+    opt.kind  = PC_REPORT_DETAILED;
+    opt.paper = legalBtn->isChecked() ? 1 : 0;
+    for (int s = 0; s < PCR_COUNT; s++)
+        opt.include[s] = secChecks[s]->isChecked() && pc_report_section_in_kind(s, PC_REPORT_DETAILED);
+    m_reportKind      = PC_REPORT_DETAILED;
     m_reportPaperSize = opt.paper;
     savePreferences();
 
@@ -8837,6 +8847,14 @@ ConnectionPopup::ConnectionPopup(comm_pair_t *pair, comm_pair_t *reversePair, gb
                     procs[pid.isEmpty() || pid == "0" ? nm : QString("%1 (pid %2)").arg(nm, pid)] += GPOINTER_TO_UINT(pv);
                 }
             }
+            /* kernel_task only shows up for packets the kernel handles itself (ACKs, retransmits):
+               hide it when a real process is listed too */
+            bool realProc = false;
+            for (auto it = procs.constBegin(); it != procs.constEnd(); ++it)
+                if (!it.key().startsWith("kernel_task")) realProc = true;
+            if (realProc)
+                for (auto it = procs.begin(); it != procs.end();)
+                    it = it.key().startsWith("kernel_task") ? procs.erase(it) : it + 1;
             if (!procs.isEmpty()) {
                 QStringList items;
                 for (auto it = procs.constBegin(); it != procs.constEnd(); ++it) items << it.key().toHtmlEscaped();
