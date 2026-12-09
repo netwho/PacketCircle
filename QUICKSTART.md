@@ -87,6 +87,13 @@ Switch to **Graph** view for a topology-based perspective:
 - **Hosts: Name | Address** — show names learned from the capture (DNS, NetBIOS, DHCP, TLS server name …) or raw addresses
 - **TLS and elliptic curves**: for each connection the TLS info dialog flags key exchange, certificate key and signature that use elliptic curves, with P-256 highlighted. Tick **Cryptography (EC / P-256)** in the PDF dialog for one row per TLS session
 - **Process**: the conversation panel shows `Process: name (pid)` when the capture has process information. On macOS capture with `sudo /usr/sbin/tcpdump -i pktap,en1 -P -w capture.pcapng` (Wireshark's dumpcap/tshark drop it)
+
+![Process in the connection panel](screenshots/packetcircle-process-info.png)
+
+![TLS Information with the Elliptic-Curve Cryptography block](screenshots/packetcircle-tls-crypto.png)
+
+![Cryptography section of the PDF report](screenshots/packetcircle-ecc-report.png)
+
 - **Right-click the pair list** — Select All / Select None / Invert Selection / Select Search Results
 
 ---

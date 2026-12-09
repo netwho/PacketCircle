@@ -86,6 +86,22 @@
 
 *Click a line to open the connection panel at the right edge of the circle: packets and bytes per direction, TCP Quality grade, Expert Info counts and the per-port breakdown. Below it: the protocol button (here **SMTP**), Filter, Follow TCP, TCP Details, TCP Stats and Compare; **Score** in the header explains the grade. Right-click a port row for every protocol dialog that applies.*
 
+### Process on the capturing host (new in 0.6.4)
+
+![Process in the connection panel](screenshots/packetcircle-process-info.png)
+
+*When the capture carries process information, the connection panel names the process behind the conversation (here `wget`, pid 10221). On macOS capture with `sudo /usr/sbin/tcpdump -i pktap,en1 -P -w capture.pcapng`; Wireshark's own dumpcap and tshark drop it.*
+
+### Cryptography per connection (new in 0.6.4)
+
+![TLS Information with the Elliptic-Curve Cryptography block](screenshots/packetcircle-tls-crypto.png)
+
+*The TLS Information dialog shows the key exchange and flags elliptic-curve use for each connection, with P-256 highlighted. In TLS 1.3 the certificate and signature are encrypted, so only the key-exchange group is visible.*
+
+![Cryptography section of the PDF report](screenshots/packetcircle-ecc-report.png)
+
+*The optional **Cryptography (EC / P-256)** section of the PDF report lists every TLS session (off by default; tick it in the PDF dialog).*
+
 ---
 
 > **Beta — v0.6.4:** The Graph View, first introduced in v0.5.2, is installed by default. It is still in beta; behaviour and UI may change in future releases.
