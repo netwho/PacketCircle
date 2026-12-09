@@ -73,6 +73,8 @@ class ConnectionPopup : public QWidget
     Q_OBJECT
 
 public:
+    void autotestTls();                   /* PC_AUTOTEST_TLS: TLS Information of the busiest TCP port */
+    QDialog *autotestTcpStats();          /* PC_UI_AUTOTEST: TCP Stats of the busiest TCP port */
     ConnectionPopup(comm_pair_t *pair, comm_pair_t *reversePair, gboolean useMAC, QWidget *parent = nullptr);
     ~ConnectionPopup();
 
@@ -165,7 +167,7 @@ private:
     void showTcpStatInfoForRow(int row);
     GPtrArray *loadFlowsForRow(int row, bool payload);   /* one capture pass; caller frees */
     void showFollowForRow(int row);        /* native Follow TCP dialog */
-    void showTcpStatsForRow(int row);      /* TCP statistics, health metrics and charts */
+    QDialog *showTcpStatsForRow(int row);  /* TCP statistics, health metrics and charts */
     void showCompareForRow(int row);       /* compare two conversations of this capture */
     void showUdpStatInfoForRow(int row);
     void showProtocolInfoBrowserForRow(int row);
@@ -363,6 +365,8 @@ private:
     void fillReportOptions(struct PcReportOptions &opt);
 public:
     void writeAutotestReports(const QString &dir);
+    /* PC_UI_AUTOTEST: pictures of the window (names / addresses) and the TCP Stats dialog, then quit */
+    void writeAutotestShots(const QString &dir, bool quitAfter);
 private:
     void showCaCertConfigDialog();
     void uploadToNtopng(const QString &filePath, const QString &host, int port,
@@ -393,6 +397,10 @@ private:
     QPushButton *m_graphBtn;
     QPushButton *m_macBtn;
     QPushButton *m_ipBtn;
+    QPushButton *m_namesBtn = nullptr;   /* "Hosts: Name | Address" */
+    QPushButton *m_addrBtn  = nullptr;
+    bool         m_showNames = true;
+    void applyNameMode(bool showNames);
     QPushButton *m_applyFilterBtn;
     QPushButton *m_clearFilterBtn;
     QPushButton *m_reloadDataBtn;
@@ -427,8 +435,8 @@ private:
 
     /* Legend */
     QWidget *m_legendWidget;
-    QHBoxLayout *m_legendLayout;      /* First row layout for legend (kept for compatibility) */
-    QHBoxLayout *m_legendRow2Layout;  /* Second row layout for legend */
+    QWidget *m_legendInner;
+    QGridLayout *m_legendGrid;        /* protocol swatches + checkboxes */
     QHash<QString, QCheckBox*> m_protocolCheckboxes;  /* Protocol checkboxes for filtering */
     QCheckBox *m_lineThicknessCheckBox;
 

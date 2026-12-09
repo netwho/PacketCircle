@@ -99,8 +99,47 @@
 
 extern "C" void* extract_capture_file(capture_file *cf, void *user_data);
 
+/* "EC secp256r1" / "RSA" / "id-dsa" for the leaf certificate key of a TLS session. */
+static QString pcCertKeyText(const tls_cert_info_t *cert)
+{
+    if (!cert || (!cert->key_algorithm && !cert->key_curve)) return QString();
+    const QString alg = QString::fromUtf8(cert->key_algorithm ? cert->key_algorithm : "");
+    if (cert->key_curve) return QString("EC %1").arg(QString::fromUtf8(cert->key_curve));
+    if (alg.contains("rsa", Qt::CaseInsensitive)) return QStringLiteral("RSA");
+    if (alg.contains("ecpublickey", Qt::CaseInsensitive)) return QStringLiteral("EC");
+    if (alg.contains("25519")) return QStringLiteral("Ed25519");
+    return alg;
+}
+
+static bool pc_name_is_p256_ui(const char *curve)
+{
+    if (!curve) return false;
+    const QString s = QString::fromUtf8(curve).toLower();
+    return s.contains("secp256r1") || s.contains("prime256v1") || s.contains("p-256");
+}
+
+static QString g_pcTlsShotPath;   /* forward: PC_AUTOTEST_TLS picture path */
+
+/* Protocol-information entry for a pair's detected higher-level protocol (TLS on port 8443,
+ * SSH on 2222 ...): used when the port number alone does not identify it. */
+static bool pcProtoMatchByName(const char *top, int *id, QString *label)
+{
+    struct E { const char *n; int id; const char *l; };
+    static const E tab[] = {
+        {"TLS", 1, "TLS / HTTPS"}, {"HTTP", 2, "HTTP"}, {"SMB", 3, "SMB / DCE-RPC"}, {"Kerberos", 4, "Kerberos"},
+        {"SMTP", 5, "SMTP / Email"}, {"IMAP", 5, "IMAP / Email"}, {"POP3", 5, "POP3 / Email"},
+        {"SQL", 6, "SQL Database"}, {"SIP", 7, "VoIP / SIP"}, {"DHCP", 8, "DHCP"}, {"DNS", 9, "DNS"},
+        {"LDAP", 10, "LDAP"}, {"SNMP", 11, "SNMP"}, {"Syslog", 12, "Syslog"}, {"SSH", 13, "SSH / SFTP / SCP"},
+        {"FTP", 14, "FTP"}, {"Telnet", 15, "Telnet"}, {"NBNS", 16, "NBNS"},
+    };
+    if (!top) return false;
+    for (const E &e : tab)
+        if (g_strcmp0(top, e.n) == 0) { *id = e.id; *label = QString::fromLatin1(e.l); return true; }
+    return false;
+}
+
 /* ── Plugin version — single source of truth ───────────────────────────── */
-static constexpr char PC_VERSION[] = "v.0.6.3";
+static constexpr char PC_VERSION[] = "v.0.6.4";
 
 /* ------------------------------------------------------------------ */
 /* Theme detection: uses the same logic as Wireshark's ColorUtils::   */
@@ -344,8 +383,8 @@ MainWindow::MainWindow(QWidget *parent)
     , m_pairListWidget(nullptr)
     , m_pairListContainer(nullptr)
     , m_legendWidget(nullptr)
-    , m_legendLayout(nullptr)
-    , m_legendRow2Layout(nullptr)
+    , m_legendInner(nullptr)
+    , m_legendGrid(nullptr)
     , m_lineThicknessCheckBox(nullptr)
     , m_pairListBlinkTimer(nullptr)
     , m_pairListBlinkState(false)
@@ -435,6 +474,7 @@ void MainWindow::savePreferences()
     settings.setValue("topN", (int)m_topN);
     settings.setValue("useBytes", (bool)m_useBytes);
     settings.setValue("useMAC", (bool)m_useMAC);
+    settings.setValue("showNames", m_showNames);
     settings.setValue("view", m_viewStack ? m_viewStack->currentIndex() : 0);
     if (m_lineThicknessCheckBox) {
         settings.setValue("lineThickness", m_lineThicknessCheckBox->isChecked());
@@ -557,6 +597,10 @@ void MainWindow::loadPreferences()
     m_useMAC = useMAC ? TRUE : FALSE;
     if (m_ipBtn) m_ipBtn->setChecked(!useMAC);
     if (m_macBtn) m_macBtn->setChecked(useMAC);
+
+    m_showNames = settings.value("showNames", true).toBool();
+    if (m_namesBtn) m_namesBtn->setChecked(m_showNames);
+    if (m_addrBtn)  m_addrBtn->setChecked(!m_showNames);
     updateSearchBarForMode();
 
     int viewIdx = settings.value("view", 0).toInt();
@@ -1105,6 +1149,21 @@ void MainWindow::createControls()
     connect(m_ipBtn, &QPushButton::clicked, this, [this]() { onIPToggled(true); });
     connect(m_macBtn, &QPushButton::clicked, this, [this]() { onMACToggled(true); });
 
+    /* -- Hosts: name or address -- */
+    QLabel *hostsLabel = new QLabel("Hosts:", m_controlsWidget);
+    m_namesBtn = makeSegBtn("Name", "left");
+    m_addrBtn  = makeSegBtn("Address", "right");
+    m_namesBtn->setChecked(true);
+    m_namesBtn->setToolTip("Show host names: Wireshark's own name resolution when it gives a name, otherwise names "
+                           "learned from the capture (DNS, LLMNR, mDNS, NetBIOS, DHCP, TLS server name, HTTP Host)");
+    m_addrBtn->setToolTip("Show IP or MAC addresses only");
+    QButtonGroup *hostsGroup = new QButtonGroup(this);
+    hostsGroup->setExclusive(true);
+    hostsGroup->addButton(m_namesBtn);
+    hostsGroup->addButton(m_addrBtn);
+    connect(m_namesBtn, &QPushButton::clicked, this, [this]() { applyNameMode(true); });
+    connect(m_addrBtn,  &QPushButton::clicked, this, [this]() { applyNameMode(false); });
+
     /* -- Shared style factory for small circular icon buttons (gear + help) -- */
     auto makeIconBtn = [&](const QString &label, const QString &tip, QWidget *parent) {
         QPushButton *btn = new QPushButton(label, parent);
@@ -1157,6 +1216,9 @@ void MainWindow::createControls()
     m_controlsRow1->addSpacing(8);
     m_controlsRow1->addWidget(modeLabel);
     m_controlsRow1->addWidget(makeSegGroup({m_ipBtn, m_macBtn}));
+    m_controlsRow1->addSpacing(8);
+    m_controlsRow1->addWidget(hostsLabel);
+    m_controlsRow1->addWidget(makeSegGroup({m_namesBtn, m_addrBtn}));
     m_controlsRow1->addSpacing(8);
     m_controlsRow1->addWidget(m_lineThicknessCheckBox);
     m_controlsRow1->addStretch();
@@ -1573,28 +1635,27 @@ void MainWindow::createTableView()
 
 void MainWindow::createLegend()
 {
-    /* Create legend widget as child of pair list container */
+    /* Legend widget: a scrolling grid of "colour swatch + protocol" entries */
     m_legendWidget = new QWidget(m_pairListContainer);
     QVBoxLayout *outerLayout = new QVBoxLayout(m_legendWidget);
     outerLayout->setContentsMargins(5, 5, 5, 5);
-    outerLayout->setSpacing(3);  /* Small spacing between rows */
-    
-    /* Create two horizontal rows */
-    m_legendLayout = new QHBoxLayout();
-    m_legendLayout->setContentsMargins(0, 0, 0, 0);
-    m_legendLayout->setSpacing(8);  /* Spacing between category groups */
+    outerLayout->setSpacing(0);
 
-    m_legendRow2Layout = new QHBoxLayout();
-    m_legendRow2Layout->setContentsMargins(0, 0, 0, 0);
-    m_legendRow2Layout->setSpacing(8);  /* Spacing between category groups */
+    QScrollArea *scroll = new QScrollArea(m_legendWidget);
+    scroll->setFrameShape(QFrame::NoFrame);
+    scroll->setWidgetResizable(true);
+    scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    scroll->setStyleSheet("QScrollArea { background: transparent; } QScrollArea > QWidget > QWidget { background: transparent; }");
+    m_legendInner = new QWidget();
+    m_legendGrid = new QGridLayout(m_legendInner);
+    m_legendGrid->setContentsMargins(0, 0, 0, 0);
+    m_legendGrid->setHorizontalSpacing(6);
+    m_legendGrid->setVerticalSpacing(3);
+    scroll->setWidget(m_legendInner);
+    outerLayout->addWidget(scroll);
 
-    outerLayout->addLayout(m_legendLayout);
-    outerLayout->addLayout(m_legendRow2Layout);
-
-    /* Set compact fixed height for legend - two rows */
-    m_legendWidget->setMinimumHeight(65);
-    m_legendWidget->setMaximumHeight(65);
-    /* Span the width of the IP pair window */
+    m_legendWidget->setMinimumHeight(40);
+    m_legendWidget->setMaximumHeight(40);
     m_legendWidget->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
 }
 
@@ -2064,16 +2125,18 @@ void MainWindow::updateViews()
 
 void MainWindow::updateLegend()
 {
-    /* Clear existing legend items and checkboxes from both rows */
+    /* Clear existing legend items */
     QLayoutItem *item;
-    while ((item = m_legendLayout->takeAt(0)) != NULL) {
+    while ((item = m_legendGrid->takeAt(0)) != NULL) {
         if (item->widget()) delete item->widget();
         delete item;
     }
-    while ((item = m_legendRow2Layout->takeAt(0)) != NULL) {
-        if (item->widget()) delete item->widget();
-        delete item;
-    }
+    int legendRows = 1;
+    auto fitLegendHeight = [this, &legendRows]() {
+        const int h = qMin(legendRows, 5) * 22 + 14;
+        m_legendWidget->setMinimumHeight(h);
+        m_legendWidget->setMaximumHeight(h);
+    };
 
     /* Clear checkbox hash */
     m_protocolCheckboxes.clear();
@@ -2107,164 +2170,75 @@ void MainWindow::updateLegend()
             text_label->setSizePolicy(QSizePolicy::Minimum, QSizePolicy::Fixed);
             text_label->setStyleSheet("QLabel { font-size: 9pt; }");
 
-            /* Distribute 2 per row for balance */
-            QHBoxLayout *targetLayout = (i < 2) ? m_legendLayout : m_legendRow2Layout;
-            targetLayout->addWidget(color_label);
-            targetLayout->addWidget(text_label);
+            /* Two per row */
+            m_legendGrid->addWidget(color_label, i / 2, (i % 2) * 2);
+            m_legendGrid->addWidget(text_label,  i / 2, (i % 2) * 2 + 1);
         }
+        legendRows = 2;
+        fitLegendHeight();
         qDebug() << "updateLegend: Wi-Fi mode — added 4-bin RSSI legend";
         return;
     }
 
-    /* Define protocol categories */
-    struct ProtocolCategory {
-        QString name;
-        QStringList protocols;  /* Protocols that belong to this category */
-        guint32 color;
+    /* One entry per protocol found in the capture (the conversations' main protocol). */
+    QMap<QString, int> inTrace;     /* protocol -> number of conversations in the whole trace */
+    QSet<QString> inView;           /* protocols among the conversations currently shown */
+    auto protoName = [](const char *p) {
+        QString n = QString::fromUtf8(p && *p ? p : "Unknown");
+        return n.contains("Missing", Qt::CaseInsensitive) ? QString("Unknown") : n;
     };
-    
-    ProtocolCategory categories[] = {
-        {"ARP",            QStringList() << "ARP" << "RARP", 0x87CEEB},  /* Sky Blue */
-        {"ICMP",           QStringList() << "ICMP" << "ICMPv6", 0xAFEEEE},  /* Pale Turquoise */
-        {"TCP",            QStringList() << "TCP", 0x90EE90},  /* Light Green */
-        {"UDP",            QStringList() << "UDP", 0xFFB347},  /* Pastel Orange */
-        {"Infrastructure", QStringList() << "OSPF" << "BGP" << "RIP" << "RIPv2" << "EIGRP"
-                                         << "ISIS" << "IS-IS" << "IGMP" << "IGMPv2" << "IGMPv3"
-                                         << "PIM" << "VRRP" << "HSRP" << "SCTP" << "DCCP"
-                                         /* Bridge / switching infrastructure */
-                                         << "STP" << "RSTP" << "MSTP" << "PVST" << "PVST+"
-                                         << "LLDP" << "LACP" << "CDP" << "VTP" << "MPLS", 0xFFE4B5},  /* Moccasin */
-        {"Unknown",        QStringList() << "Unknown" << "IP" << "IPv4" << "IPv6" << "Ethernet", 0x808080}  /* Gray */
-    };
-    const int NUM_CATEGORIES = 6;
-    
-    /* Build set of protocols found in analysis */
-    QSet<QString> found_protocols;
-    if (m_analysisResult && m_analysisResult->protocols) {
-        GHashTableIter iter;
-        gpointer key, value;
-        g_hash_table_iter_init(&iter, m_analysisResult->protocols);
-        while (g_hash_table_iter_next(&iter, &key, &value)) {
-            protocol_stats_t *stats = (protocol_stats_t *)value;
-            if (stats && stats->protocol_name && *stats->protocol_name) {
-                QString protocol_name = QString::fromUtf8(stats->protocol_name);
-                if (protocol_name.contains("Missing", Qt::CaseInsensitive)) {
-                    protocol_name = "Unknown";
-                }
-                found_protocols.insert(protocol_name);
-            }
+    if (m_analysisResult) {
+        for (GList *it = m_analysisResult->pairs; it; it = it->next) {
+            comm_pair_t *p = (comm_pair_t *)it->data;
+            if (p) inTrace[protoName(p->top_protocol)]++;
         }
     }
-    
-    /* Add category groups to legend - split into three rows */
-    for (int i = 0; i < NUM_CATEGORIES; i++) {
-        ProtocolCategory &cat = categories[i];
+    for (GList *it = m_top_pairs; it; it = it->next) {
+        comm_pair_t *p = (comm_pair_t *)it->data;
+        if (p) inView.insert(protoName(p->top_protocol));
+    }
+    QList<QString> names = inTrace.keys();
+    std::sort(names.begin(), names.end(), [&](const QString &a, const QString &b) {
+        if (inTrace[a] != inTrace[b]) return inTrace[a] > inTrace[b];
+        return a < b;
+    });
 
-        /* Check if any protocol in this category was found in the FULL trace */
-        bool category_found = false;
-        for (const QString &proto : cat.protocols) {
-            if (found_protocols.contains(proto)) {
-                category_found = true;
-                break;
-            }
-        }
-
-        /* Check if any protocol in this category is in the CURRENT TOP-N list */
-        bool category_in_topn = false;
-        for (GList *it = m_top_pairs; it && !category_in_topn; it = it->next) {
-            comm_pair_t *p = (comm_pair_t*)it->data;
-            if (!p) continue;
-            if (p->top_protocol) {
-                QString proto = QString::fromUtf8(p->top_protocol);
-                for (const QString &cp : cat.protocols) {
-                    if (proto.compare(cp, Qt::CaseInsensitive) == 0) {
-                        category_in_topn = true;
-                        break;
-                    }
-                }
-            }
-            if (!category_in_topn && p->has_tcp && cat.protocols.contains("TCP"))
-                category_in_topn = true;
-            if (!category_in_topn && p->has_udp && cat.protocols.contains("UDP"))
-                category_in_topn = true;
-        }
-
-        /* Fallback: if top-N didn't cover this category but it IS in the trace,
-         * scan ALL pairs — catches L2/broadcast protocols (ARP, STP, …) that rank
-         * below the top-N cut-off by byte count yet are genuinely present. */
-        if (!category_in_topn && category_found && m_analysisResult) {
-            for (GList *it = m_analysisResult->pairs; it && !category_in_topn; it = it->next) {
-                comm_pair_t *fp = (comm_pair_t*)it->data;
-                if (!fp) continue;
-                if (fp->top_protocol) {
-                    QString proto = QString::fromUtf8(fp->top_protocol);
-                    for (const QString &cp : cat.protocols) {
-                        if (proto.compare(cp, Qt::CaseInsensitive) == 0) {
-                            category_in_topn = true;
-                            break;
-                        }
-                    }
-                }
-                if (!category_in_topn && fp->has_tcp && cat.protocols.contains("TCP"))
-                    category_in_topn = true;
-                if (!category_in_topn && fp->has_udp && cat.protocols.contains("UDP"))
-                    category_in_topn = true;
-            }
-        }
-
-        /* Get representative color for category */
-        QColor color((cat.color >> 16) & 0xFF, (cat.color >> 8) & 0xFF, cat.color & 0xFF);
-
-        /* Create color box */
-        QLabel *color_label = new QLabel(m_legendWidget);
-        QString borderColor = m_darkTheme ? "#666" : "#aaa";
+    const int kPerRow = 3;
+    const QString borderColor = m_darkTheme ? "#666" : "#aaa";
+    for (int i = 0; i < names.size(); i++) {
+        const QString &name = names[i];
+        const guint32 rgb = packet_analyzer_get_protocol_color(name.toUtf8().constData());
+        QLabel *color_label = new QLabel(m_legendInner);
         color_label->setStyleSheet(QString("background-color: rgb(%1,%2,%3); min-width: 12px; min-height: 12px; max-width: 12px; max-height: 12px; border: 1px solid %4;")
-                                   .arg(color.red()).arg(color.green()).arg(color.blue()).arg(borderColor));
+                                   .arg((rgb >> 16) & 0xFF).arg((rgb >> 8) & 0xFF).arg(rgb & 0xFF).arg(borderColor));
         color_label->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
 
-        /* Create checkbox for category */
-        QCheckBox *category_checkbox = new QCheckBox(cat.name, m_legendWidget);
-
-        if (category_found && category_in_topn) {
-            /* STATE 1: Category present in top-N — normal enabled checkbox */
-            category_checkbox->setChecked(true);
-            category_checkbox->setEnabled(true);
-            if (m_darkTheme)
-                category_checkbox->setStyleSheet("QCheckBox { font-size: 9pt; }");
-            else
-                category_checkbox->setStyleSheet("QCheckBox { font-size: 9pt; }");
-            /* Connect to normal toggle filter */
-            connect(category_checkbox, &QCheckBox::toggled, this, [this, cat](bool checked) {
-                onProtocolCategoryToggled(cat.name, cat.protocols, checked);
+        QCheckBox *cb = new QCheckBox(name, m_legendInner);
+        cb->setSizePolicy(QSizePolicy::Minimum, QSizePolicy::Fixed);
+        cb->setToolTip(QString("%1: %2 conversation%3 in the capture").arg(name).arg(inTrace[name]).arg(inTrace[name] == 1 ? "" : "s"));
+        if (inView.contains(name)) {
+            cb->setChecked(true);
+            cb->setStyleSheet("QCheckBox { font-size: 9pt; spacing: 4px; }");
+            connect(cb, &QCheckBox::toggled, this, [this, name](bool checked) {
+                onProtocolCategoryToggled(name, QStringList(name), checked);
             });
-
         } else {
-            /* Category not represented in the current top-N — show as disabled dash */
-            category_checkbox->setTristate(true);
-            category_checkbox->setCheckState(Qt::PartiallyChecked);
-            category_checkbox->setEnabled(false);
-            if (m_darkTheme)
-                category_checkbox->setStyleSheet(
-                    "QCheckBox { font-size: 9pt; } QCheckBox:disabled { color: #888; }");
-            else
-                category_checkbox->setStyleSheet(
-                    "QCheckBox { font-size: 9pt; } QCheckBox:disabled { color: #aaa; }");
+            /* In the capture, but not among the conversations currently shown */
+            cb->setTristate(true);
+            cb->setCheckState(Qt::PartiallyChecked);
+            cb->setEnabled(false);
+            cb->setStyleSheet(m_darkTheme
+                ? "QCheckBox { font-size: 9pt; spacing: 4px; } QCheckBox:disabled { color: #888; }"
+                : "QCheckBox { font-size: 9pt; spacing: 4px; } QCheckBox:disabled { color: #aaa; }");
         }
-
-        category_checkbox->setSizePolicy(QSizePolicy::Minimum, QSizePolicy::Fixed);
-
-        /* Store checkbox in hash using category name */
-        m_protocolCheckboxes[cat.name] = category_checkbox;
-
-        /* Add to appropriate row: first 3 in row 1, last 3 in row 2 */
-        QHBoxLayout *targetLayout;
-        if (i < 3)  targetLayout = m_legendLayout;
-        else        targetLayout = m_legendRow2Layout;
-        targetLayout->addWidget(color_label);
-        targetLayout->addWidget(category_checkbox);
+        m_protocolCheckboxes[name] = cb;
+        m_legendGrid->addWidget(color_label, i / kPerRow, (i % kPerRow) * 2);
+        m_legendGrid->addWidget(cb,          i / kPerRow, (i % kPerRow) * 2 + 1);
     }
+    legendRows = qMax(1, (names.size() + kPerRow - 1) / kPerRow);
+    fitLegendHeight();
 
-    qDebug() << "updateLegend: Added" << NUM_CATEGORIES << "protocol categories to legend";
+    qDebug() << "updateLegend: Added" << names.size() << "protocols to legend";
 }
 
 void MainWindow::updateAnalysis(analysis_result_t *result)
@@ -2318,6 +2292,7 @@ void MainWindow::updateAnalysis(analysis_result_t *result)
         packet_analyzer_free_result(m_analysisResult);
     }
     m_analysisResult = result;
+    if (result && !m_showNames) packet_analyzer_set_show_names(result, FALSE);
 
     /* Detect Wi-Fi mode from analysis result and adapt UI */
     bool wasWifi = m_wifiMode;
@@ -2398,39 +2373,7 @@ void MainWindow::updateAnalysis(analysis_result_t *result)
             if (checkbox->isEnabled() && checkbox->isChecked()) {
                 QString category_name = it.key();
                 /* Map category to its protocols */
-                if (category_name == "ARP") {
-                    enabled_protocols.insert("ARP");
-                    enabled_protocols.insert("RARP");
-                } else if (category_name == "ICMP") {
-                    enabled_protocols.insert("ICMP");
-                    enabled_protocols.insert("ICMPv6");
-                } else if (category_name == "TCP") {
-                    enabled_protocols.insert("TCP");
-                } else if (category_name == "UDP") {
-                    enabled_protocols.insert("UDP");
-                } else if (category_name == "Infrastructure") {
-                    enabled_protocols.insert("OSPF");
-                    enabled_protocols.insert("BGP");
-                    enabled_protocols.insert("RIP");
-                    enabled_protocols.insert("RIPv2");
-                    enabled_protocols.insert("EIGRP");
-                    enabled_protocols.insert("ISIS");
-                    enabled_protocols.insert("IS-IS");
-                    enabled_protocols.insert("IGMP");
-                    enabled_protocols.insert("IGMPv2");
-                    enabled_protocols.insert("IGMPv3");
-                    enabled_protocols.insert("PIM");
-                    enabled_protocols.insert("VRRP");
-                    enabled_protocols.insert("HSRP");
-                    enabled_protocols.insert("SCTP");
-                    enabled_protocols.insert("DCCP");
-                } else if (category_name == "Unknown") {
-                    enabled_protocols.insert("Unknown");
-                    enabled_protocols.insert("IP");
-                    enabled_protocols.insert("IPv4");
-                    enabled_protocols.insert("IPv6");
-                    enabled_protocols.insert("Ethernet");
-                }
+                enabled_protocols.insert(category_name);
             }
         }
         /* If all enabled categories are checked, use empty set to show all (more efficient) */
@@ -2474,6 +2417,17 @@ void MainWindow::onLineThicknessToggled(bool checked)
         m_circleWidget->setShowLineThickness(checked ? TRUE : FALSE);
     if (m_graphWidget)
         m_graphWidget->setShowLineThickness(checked ? TRUE : FALSE);
+}
+
+void MainWindow::applyNameMode(bool showNames)
+{
+    m_showNames = showNames;
+    if (m_namesBtn) m_namesBtn->setChecked(showNames);
+    if (m_addrBtn)  m_addrBtn->setChecked(!showNames);
+    if (!m_analysisResult) return;
+    closeConnectionPanel();
+    packet_analyzer_set_show_names(m_analysisResult, showNames ? TRUE : FALSE);
+    updateViews();
 }
 
 void MainWindow::onPacketsToggled(bool checked) { if (checked) { m_useBytes = FALSE; updateViews(); } }
@@ -2835,6 +2789,7 @@ void MainWindow::onTableContextMenu(const QPoint &pos)
         else if (udp && p == 138)                                           pm = { 17, "NetBIOS Datagram" };
         else if (tcp && p == 139)                                           pm = { 18, "NetBIOS Session (NBSS)" };
     }
+    if (pm.id == 0) pcProtoMatchByName(pair->top_protocol, &pm.id, &pm.label);
 
     QAction *protoAction    = nullptr;
     QAction *tcpStatAction  = nullptr;
@@ -3620,6 +3575,69 @@ void MainWindow::fillReportOptions(PcReportOptions &opt)
     opt.project    = m_reportProject;
     opt.comments   = m_reportComments;
     opt.version    = QString::fromLatin1(PC_VERSION);
+    opt.crypto.clear();
+    opt.cryptoScanned = 0;
+    if (opt.include[PCR_CRYPTO] && m_analysisResult) {
+        capture_file *cf = (capture_file *)plugin_if_get_capture_file(extract_capture_file, NULL);
+        if (cf) {
+            QApplication::setOverrideCursor(Qt::WaitCursor);
+            QSet<QString> done;
+            QHash<QString, int> seenSession;   /* same session seen from both directions */
+            const int kMaxScan = 400;
+            for (GList *it = m_analysisResult->pairs; it && opt.cryptoScanned < kMaxScan; it = it->next) {
+                comm_pair_t *p = (comm_pair_t *)it->data;
+                if (!p || !p->has_tcp || !p->dst_ports || !p->src_addr || !p->dst_addr) continue;
+                GHashTableIter pi;
+                gpointer pk, pv;
+                g_hash_table_iter_init(&pi, p->dst_ports);
+                while (g_hash_table_iter_next(&pi, &pk, &pv) && opt.cryptoScanned < kMaxScan) {
+                    port_stats_t *ps = (port_stats_t *)pv;
+                    if (!ps || !ps->is_tcp) continue;
+                    const guint16 port = (guint16)GPOINTER_TO_UINT(pk);
+                    const QString a = QString::fromUtf8(p->src_addr), b = QString::fromUtf8(p->dst_addr);
+                    const QString key = (a < b ? a + "|" + b : b + "|" + a) + ":" + QString::number(port);
+                    if (done.contains(key)) continue;
+                    done.insert(key);
+                    opt.cryptoScanned++;
+                    tls_info_t *tls = packet_analyzer_extract_tls_info(cf, p->src_addr, p->dst_addr, port,
+                                                                         a.count(':') == 5 && b.count(':') == 5);
+                    if (tls && tls->found) {
+                        tls_ec_assessment_t ec;
+                        packet_analyzer_tls_ec_assess(tls, &ec);
+                        PcCryptoRow r;
+                        auto nm = [](const char *name, const char *addr) {
+                            return QString::fromUtf8((name && *name) ? name : addr);
+                        };
+                        r.a = nm(p->resolved_src, p->src_addr);
+                        r.b = nm(p->resolved_dst, p->dst_addr);
+                        r.port = port;
+                        r.sni = QString::fromUtf8(tls->sni ? tls->sni : "");
+                        r.version = QString::fromUtf8(tls->version ? tls->version : "");
+                        r.cipher = QString::fromUtf8(tls->cipher_suite ? tls->cipher_suite : "");
+                        r.kex = QString::fromUtf8(tls->kex_group ? tls->kex_group : "");
+                        r.sig = QString::fromUtf8(tls->sig_algorithm ? tls->sig_algorithm : "");
+                        r.certKey = pcCertKeyText(tls->certificates ? (tls_cert_info_t *)tls->certificates->data : nullptr);
+                        r.certSeen = !r.certKey.isEmpty();
+                        r.kexEC = ec.kex_ec; r.certEC = ec.cert_ec; r.sigEC = ec.sig_ec;
+                        r.kexP256 = ec.kex_p256; r.certP256 = ec.cert_p256; r.sigP256 = ec.sig_p256;
+                        /* A conversation appears once per direction (server port, then the client's
+                         * ephemeral port): keep one row per identical result, preferring the lower port,
+                         * which is the server side with this pair as client -> server. */
+                        const QString sk = (a < b ? a + "|" + b : b + "|" + a) + "|" + r.sni + r.version + r.cipher + r.kex + r.sig + r.certKey;
+                        auto found = seenSession.constFind(sk);
+                        if (found == seenSession.constEnd()) {
+                            seenSession.insert(sk, opt.crypto.size());
+                            opt.crypto.append(r);
+                        } else if (r.port < opt.crypto[found.value()].port) {
+                            opt.crypto[found.value()] = r;
+                        }
+                    }
+                    packet_analyzer_free_tls_info(tls);
+                }
+            }
+            QApplication::restoreOverrideCursor();
+        }
+    }
     if (opt.include[PCR_CIRCLE] && m_circleWidget) {
         opt.circle = m_circleWidget->renderForPDF(2000, 2000).toImage();
         QSet<QString> seen;
@@ -3654,6 +3672,7 @@ void MainWindow::writeAutotestReports(const QString &dir)
         PcReportOptions opt;
         opt.kind  = k;
         opt.paper = m_reportPaperSize;
+        opt.include[PCR_CRYPTO] = true;
         fillReportOptions(opt);
         QString path = QString("%1/%2_report_%3_ws%4.pdf").arg(dir, base, tags[k])
                            .arg(WIRESHARK_VERSION_MAJOR * 10 + WIRESHARK_VERSION_MINOR);
@@ -3661,6 +3680,56 @@ void MainWindow::writeAutotestReports(const QString &dir)
         bool ok = pc_write_report(path, m_analysisResult, opt, &err);
         qInfo("PacketCircle autotest: %s %s %s", ok ? "wrote" : "FAILED", qPrintable(path), qPrintable(err));
     }
+}
+
+void MainWindow::writeAutotestShots(const QString &dir, bool quitAfter)
+{
+    QString base = "capture";
+    if (const char *fn = circle_vis_get_capture_filename()) {
+        base = QFileInfo(QString::fromUtf8(fn)).completeBaseName();
+        g_free((gpointer)fn);
+    }
+    const int ws = WIRESHARK_VERSION_MAJOR * 10 + WIRESHARK_VERSION_MINOR;
+    auto shot = [dir, base, ws](QWidget *w, const QString &tag) {
+        if (!w) return;
+        const QString path = QString("%1/%2_%3_ws%4.png").arg(dir, base, tag).arg(ws);
+        const bool ok = w->grab().save(path);
+        qInfo("PacketCircle autotest: %s %s", ok ? "wrote" : "FAILED", qPrintable(path));
+    };
+    resize(1500, 950);
+    show(); raise();
+    QTimer::singleShot(1500, this, [=]() {
+        shot(this, "main_names");
+        applyNameMode(false);
+        QTimer::singleShot(800, this, [=]() {
+            shot(this, "main_addresses");
+            applyNameMode(true);
+            comm_pair_t *busiest = nullptr;
+            for (GList *it = m_circle_pairs; it; it = it->next) {
+                comm_pair_t *p = (comm_pair_t *)it->data;
+                if (!p || !p->has_tcp) continue;
+                if (const char *want = g_getenv("PC_AUTOTEST_PAIR")) {   /* pick a pair by address */
+                    if (g_strcmp0(p->src_addr, want) == 0 || g_strcmp0(p->dst_addr, want) == 0) { busiest = p; break; }
+                    continue;
+                }
+                if (!busiest || p->packet_count > busiest->packet_count) busiest = p;
+            }
+            if (busiest) onLineClicked(busiest, QPoint());
+            QTimer::singleShot(4000, this, [=]() {
+                shot(this, "main_panel");
+                QDialog *d = m_connectionPopup ? m_connectionPopup->autotestTcpStats() : nullptr;
+                QTimer::singleShot(3000, this, [=]() {
+                    shot(d, "tcpstats");
+                    if (d) d->close();
+                    if (m_connectionPopup && g_getenv("PC_AUTOTEST_TLS")) {
+                        g_pcTlsShotPath = QString("%1/%2_tlsinfo_ws%3.png").arg(dir, base).arg(ws);
+                        m_connectionPopup->autotestTls();     /* blocks until the dialog closes itself */
+                    }
+                    if (quitAfter) QCoreApplication::quit();
+                });
+            });
+        });
+    });
 }
 
 void MainWindow::onSavePDFClicked()
@@ -3699,7 +3768,7 @@ void MainWindow::onSavePDFClicked()
     QCheckBox *secChecks[PCR_COUNT];
     for (int s = 0; s < PCR_COUNT; s++) {
         secChecks[s] = new QCheckBox(pc_report_section_title(s));
-        secChecks[s]->setChecked(true);
+        secChecks[s]->setChecked(s != PCR_CRYPTO);   /* Cryptography is opt-in */
         secGrid->addWidget(secChecks[s], s / 2, s % 2);
     }
     main->addWidget(secBox);
@@ -6861,6 +6930,21 @@ static QString truncateDisplayName(const QString &name, int maxChars)
     return name.left(keepStart) + "..." + name.right(keepEnd);
 }
 
+/* Shorten a host name for the list: drop the domain first ("excellent-client.lab" ->
+ * "excellent-client"), then cut the end. Addresses keep the middle-cut rule. */
+static QString shortenHostName(const QString &name, const char *raw, int maxChars)
+{
+    if (name.length() <= maxChars) return name;
+    const bool isName = raw && name != QString::fromUtf8(raw) && !g_hostname_is_ip_address(name.toUtf8().constData())
+                        && !name.contains(':');
+    if (!isName) return truncateDisplayName(name, maxChars);
+    QString n = name;
+    const int dot = n.indexOf('.');
+    if (dot > 0) n = n.left(dot);
+    if (n.length() <= maxChars) return n;
+    return n.left(qMax(3, maxChars - 1)) + QChar(0x2026);
+}
+
 void MainWindow::refreshPairListText()
 {
     if (!m_pairListWidget || m_pairListWidget->count() == 0)
@@ -6904,9 +6988,16 @@ void MainWindow::refreshPairListText()
             dst = truncateIPv6Address(dst);
         }
 
-        /* Then truncate long names (hostnames, etc.) to fit the available width */
-        src = truncateDisplayName(src, maxCharsPerAddr);
-        dst = truncateDisplayName(dst, maxCharsPerAddr);
+        /* Then shorten long names (hostnames, etc.) to fit the available width */
+        src = shortenHostName(src, pair->src_addr, maxCharsPerAddr);
+        dst = shortenHostName(dst, pair->dst_addr, maxCharsPerAddr);
+        {
+            auto full = [](const char *name, const char *addr) {
+                return (name && *name && g_strcmp0(name, addr) != 0)
+                    ? QString("%1 (%2)").arg(QString::fromUtf8(name), QString::fromUtf8(addr)) : QString::fromUtf8(addr);
+            };
+            item->setToolTip(full(pair->resolved_src, pair->src_addr) + "  \u2194  " + full(pair->resolved_dst, pair->dst_addr));
+        }
 
         entries[i].src = src;
         entries[i].dst = dst;
@@ -8389,39 +8480,7 @@ void MainWindow::onProtocolCategoryToggled(const QString &category, const QStrin
         if (checkbox->isEnabled() && checkbox->isChecked()) {
             QString category_name = it.key();
             /* Map category to its protocols */
-            if (category_name == "ARP") {
-                enabled_protocols.insert("ARP");
-                enabled_protocols.insert("RARP");
-            } else if (category_name == "ICMP") {
-                enabled_protocols.insert("ICMP");
-                enabled_protocols.insert("ICMPv6");
-            } else if (category_name == "TCP") {
-                enabled_protocols.insert("TCP");
-            } else if (category_name == "UDP") {
-                enabled_protocols.insert("UDP");
-            } else if (category_name == "Infrastructure") {
-                enabled_protocols.insert("OSPF");
-                enabled_protocols.insert("BGP");
-                enabled_protocols.insert("RIP");
-                enabled_protocols.insert("RIPv2");
-                enabled_protocols.insert("EIGRP");
-                enabled_protocols.insert("ISIS");
-                enabled_protocols.insert("IS-IS");
-                enabled_protocols.insert("IGMP");
-                enabled_protocols.insert("IGMPv2");
-                enabled_protocols.insert("IGMPv3");
-                enabled_protocols.insert("PIM");
-                enabled_protocols.insert("VRRP");
-                enabled_protocols.insert("HSRP");
-                enabled_protocols.insert("SCTP");
-                enabled_protocols.insert("DCCP");
-            } else if (category_name == "Unknown") {
-                enabled_protocols.insert("Unknown");
-                enabled_protocols.insert("IP");
-                enabled_protocols.insert("IPv4");
-                enabled_protocols.insert("IPv6");
-                enabled_protocols.insert("Ethernet");
-            }
+            enabled_protocols.insert(category_name);
         }
     }
     
@@ -8465,8 +8524,6 @@ void MainWindow::onProtocolCategoryToggled(const QString &category, const QStrin
                     QString proto = QString::fromUtf8(p->top_protocol);
                     if (enabled_protocols.contains(proto)) return true;
                 }
-                if (p->has_tcp && enabled_protocols.contains("TCP")) return true;
-                if (p->has_udp && enabled_protocols.contains("UDP")) return true;
                 return false;
             };
 
@@ -8614,6 +8671,23 @@ static PcProtoMatch pcProtoForPort(quint16 p, bool tcp, bool udp)
     return { 0, nullptr, nullptr };
 }
 
+/* Port-based match first (button text such as "MySQL"), then the protocol PacketCircle
+ * actually detected on that port, so TLS on 8443 or SSH on 2222 still get their button. */
+static PcProtoMatch pcProtoForRow(const comm_pair_t *pair, quint16 p, bool tcp, bool udp)
+{
+    PcProtoMatch m = pcProtoForPort(p, tcp, udp);
+    if (m.id > 0 || !pair || !pair->dst_ports) return m;
+    const port_stats_t *ps = (const port_stats_t *)g_hash_table_lookup(pair->dst_ports, GUINT_TO_POINTER((guint)p));
+    int id = 0; QString label;
+    if (ps && pcProtoMatchByName(ps->app_proto, &id, &label)) {
+        static QByteArray btn[20], lab[20];     /* ids are < 20; keep the C strings alive */
+        btn[id] = QByteArray(ps->app_proto);
+        lab[id] = label.toUtf8();
+        return { id, btn[id].constData(), lab[id].constData() };
+    }
+    return m;
+}
+
 ConnectionPopup::ConnectionPopup(comm_pair_t *pair, comm_pair_t *reversePair, gboolean useMAC, QWidget *parent)
     : QWidget(parent)
     , m_pair(pair)
@@ -8750,6 +8824,30 @@ ConnectionPopup::ConnectionPopup(comm_pair_t *pair, comm_pair_t *reversePair, gb
         summary->setAlignment(Qt::AlignCenter);
         summary->setStyleSheet(QString("QLabel { color:%1; font-size:12px; }").arg(textCol));
         layout->addWidget(summary);
+        /* Process(es) of the capturing host behind this conversation (pcapng process info) */
+        {
+            QMap<QString, guint> procs;   /* "name (pid N)" -> packets */
+            for (comm_pair_t *pp : {pair, reversePair}) {
+                if (!pp || !pp->processes) continue;
+                GHashTableIter pit; gpointer pk, pv;
+                g_hash_table_iter_init(&pit, pp->processes);
+                while (g_hash_table_iter_next(&pit, &pk, &pv)) {
+                    const QStringList parts = QString::fromUtf8((const char *)pk).split('\t');
+                    const QString nm = parts.value(0), pid = parts.value(1);
+                    procs[pid.isEmpty() || pid == "0" ? nm : QString("%1 (pid %2)").arg(nm, pid)] += GPOINTER_TO_UINT(pv);
+                }
+            }
+            if (!procs.isEmpty()) {
+                QStringList items;
+                for (auto it = procs.constBegin(); it != procs.constEnd(); ++it) items << it.key().toHtmlEscaped();
+                QLabel *procLabel = new QLabel(QString("Process: <b>%1</b>").arg(items.join(", ")), this);
+                procLabel->setAlignment(Qt::AlignCenter);
+                procLabel->setWordWrap(true);
+                procLabel->setToolTip("Process on the capturing host that sent or received these packets (from the capture file's process information)");
+                procLabel->setStyleSheet(QString("QLabel { color:%1; font-size:12px; }").arg(textCol));
+                layout->addWidget(procLabel);
+            }
+        }
         if (reversePair) {
             QLabel *dirs = new QLabel(QString("&rarr; %1 pkts &middot; %2 &nbsp;&nbsp;&nbsp; &larr; %3 pkts &middot; %4")
                                           .arg(QLocale().toString((qulonglong)fwdP), fmtBytes(fwdB),
@@ -9049,7 +9147,7 @@ ConnectionPopup::ConnectionPopup(comm_pair_t *pair, comm_pair_t *reversePair, gb
                 bGraphs->setEnabled(tcp);
                 bDetails->setEnabled(tcp);
                 bCompare->setEnabled(tcp);
-                PcProtoMatch pm = valid ? pcProtoForPort(m_rowData[r].port, m_rowData[r].isTcp, m_rowData[r].isUdp)
+                PcProtoMatch pm = valid ? pcProtoForRow(m_pair, m_rowData[r].port, m_rowData[r].isTcp, m_rowData[r].isUdp)
                                         : PcProtoMatch{ 0, nullptr, nullptr };
                 protoRow->setVisible(pm.id > 0);
                 if (pm.id > 0) {
@@ -9079,7 +9177,7 @@ ConnectionPopup::ConnectionPopup(comm_pair_t *pair, comm_pair_t *reversePair, gb
             connect(bProto, &QPushButton::clicked, this, [this, curRow]() {
                 const int row = curRow();
                 if (row < 0 || row >= m_rowData.size()) return;
-                const PcProtoMatch pm = pcProtoForPort(m_rowData[row].port, m_rowData[row].isTcp, m_rowData[row].isUdp);
+                const PcProtoMatch pm = pcProtoForRow(m_pair, m_rowData[row].port, m_rowData[row].isTcp, m_rowData[row].isUdp);
                 switch (pm.id) {
                     case  1: showTlsInfoForRow(row);      break;
                     case  2: showHttpInfoForRow(row);     break;
@@ -10802,6 +10900,7 @@ void ConnectionPopup::showContextMenu(const QPoint &pos)
         return { 0, {} };
     };
     ProtoMatch pm = matchProto();
+    if (pm.id == 0 && m_pair) pcProtoMatchByName(m_pair->top_protocol, &pm.id, &pm.label);
 
     /* Protocol info action (port-specific, optional) */
     QAction *protoDirectAction = nullptr;
@@ -10888,20 +10987,73 @@ void ConnectionPopup::showContextMenu(const QPoint &pos)
  * Native Follow TCP + TCP statistics (charts) — no Wireshark menu scripting
  * ═══════════════════════════════════════════════════════════════════════════ */
 
-/* Small line/area chart used by the TCP statistics dialog. */
+/* Chart used by the TCP statistics dialog: y-axis with values and unit, x-axis in seconds
+ * since the first packet, gridlines, one or more series (dots or step lines), optional
+ * markers (e.g. retransmissions), a legend, and the value under the mouse on hover. */
 class PcChartWidget : public QWidget
 {
 public:
+    enum Unit  { UnitMs, UnitBytes };
+    enum Style { Dots, Steps };
+    struct Series {
+        QString name; QColor col; QVector<QPointF> pts; Style style = Dots;
+    };
+
     explicit PcChartWidget(QWidget *parent = nullptr) : QWidget(parent) {
-        setMinimumSize(260, 112);
-        setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+        setMinimumSize(300, 190);
+        setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
+        setMouseTracking(true);
     }
-    void setData(const QString &title, const QString &sub, const QString &stat,
-                 const QVector<QPointF> &pts, const QColor &col, bool dark, const QString &unit) {
-        m_title = title; m_sub = sub; m_stat = stat; m_pts = pts; m_col = col; m_dark = dark; m_unit = unit;
-        update();
+    void setChart(const QString &title, const QString &stat, const QColor &statCol, const QString &sub,
+                  Unit unit, bool dark) {
+        m_title = title; m_stat = stat; m_statCol = statCol; m_sub = sub; m_unit = unit; m_dark = dark;
+        m_series.clear(); m_markers.clear(); m_markerName.clear(); m_note.clear(); m_empty.clear(); m_hover = -1;
     }
+    void addSeries(const QString &name, const QColor &col, const QVector<QPointF> &pts, Style style) {
+        Series s; s.name = name; s.col = col; s.pts = pts; s.style = style;
+        std::sort(s.pts.begin(), s.pts.end(), [](const QPointF &a, const QPointF &b) { return a.x() < b.x(); });
+        m_series << s;
+    }
+    void setMarkers(const QString &name, const QColor &col, const QVector<double> &xs) {
+        m_markerName = name; m_markerCol = col; m_markers = xs;
+    }
+    void setXRange(double x0, double x1) { m_x0 = x0; m_x1 = x1 > x0 ? x1 : x0 + 1; }
+    /* Log scale when a few outliers would flatten everything else. */
+    void setAutoLog(bool on) { m_autoLog = on; }
+    void setNote(const QString &n) { m_note = n; }
+    void setEmptyText(const QString &t) { m_empty = t; }
+    void finish() { computeY(); update(); }
+
+    static QString fmtValue(double v, Unit u, bool axis = false) {
+        if (u == UnitMs) {
+            if (v >= 1000.0) return QString::number(v / 1000.0, 'f', v >= 10000.0 ? 0 : 1) + " s";
+            if (v >= 10.0 || axis) return QString::number(v, 'f', (axis && v < 10.0 && v != std::floor(v)) ? 1 : 0) + " ms";
+            return QString::number(v, 'f', v < 1.0 ? 2 : 1) + " ms";
+        }
+        if (v >= 1048576.0) return QString::number(v / 1048576.0, 'f', v >= 10485760.0 ? 0 : 1) + " MB";
+        if (v >= 1024.0)    return QString::number(v / 1024.0, 'f', v >= 10240.0 ? 0 : 1) + " KB";
+        return QString::number(v, 'f', 0) + " B";
+    }
+
 protected:
+    void leaveEvent(QEvent *) override { m_hover = -1; update(); }
+    void mouseMoveEvent(QMouseEvent *e) override {
+        const QPointF mp = e->position();
+        int best = -1; double bestD = 14.0 * 14.0;
+        m_hoverSeries = -1;
+        for (int si = 0; si < m_series.size(); si++) {
+            const QVector<QPointF> &pts = m_series[si].pts;
+            for (int i = 0; i < pts.size(); i++) {
+                const QPointF q = mapPt(pts[i]);
+                const double dx = q.x() - mp.x(), dy = q.y() - mp.y();
+                const double d = (m_series[si].style == Steps) ? dx * dx : dx * dx + dy * dy;
+                if (d < bestD) { bestD = d; best = i; m_hoverSeries = si; }
+            }
+        }
+        if (best != m_hover) { m_hover = best; update(); }
+    }
+    void resizeEvent(QResizeEvent *) override { m_hover = -1; }
+
     void paintEvent(QPaintEvent *) override {
         QPainter p(this);
         p.setRenderHint(QPainter::Antialiasing);
@@ -10911,47 +11063,191 @@ protected:
         p.drawRoundedRect(r, 7, 7);
         const QColor txt = m_dark ? QColor("#e6e8eb") : QColor("#1f2328");
         const QColor dim = m_dark ? QColor("#8b9099") : QColor("#6b7280");
-        QFont f = font(); f.setPixelSize(11); f.setBold(true);
-        p.setFont(f); p.setPen(txt);
-        p.drawText(QRectF(10, 6, r.width() * 0.6, 16), Qt::AlignLeft | Qt::AlignVCenter, m_title);
-        p.setPen(m_col);
-        p.drawText(QRectF(r.width() * 0.45, 6, r.width() * 0.55 - 10, 16), Qt::AlignRight | Qt::AlignVCenter, m_stat);
-        f.setBold(false); f.setPixelSize(10); p.setFont(f); p.setPen(dim);
-        p.drawText(QRectF(10, 22, r.width() - 20, 14), Qt::AlignLeft | Qt::AlignVCenter, m_sub);
+        const QColor grid = m_dark ? QColor("#33373e") : QColor("#dfe2e6");
 
-        const QRectF plot(10, 40, r.width() - 20, r.height() - 50);
-        if (m_pts.size() < 2) {
-            p.drawText(plot, Qt::AlignCenter, m_pts.isEmpty() ? "no samples" : "1 sample");
+        QFont f = font(); f.setPixelSize(12); f.setBold(true);
+        p.setFont(f); p.setPen(txt);
+        p.drawText(QRectF(10, 6, r.width() * 0.55, 16), Qt::AlignLeft | Qt::AlignVCenter, m_title);
+        p.setPen(m_statCol);
+        p.drawText(QRectF(r.width() * 0.4, 6, r.width() * 0.6 - 10, 16), Qt::AlignRight | Qt::AlignVCenter, m_stat);
+        f.setBold(false); f.setPixelSize(10); p.setFont(f); p.setPen(dim);
+        const QFontMetrics fm(f);
+        p.drawText(QRectF(10, 22, r.width() - 20, 14), Qt::AlignLeft | Qt::AlignVCenter,
+                   fm.elidedText(m_sub, Qt::ElideRight, int(r.width() - 20)));
+
+        /* legend */
+        double ly = 38, lx = 10;
+        auto legendItem = [&](const QColor &c, const QString &name, int kind) {   /* 0 dot, 1 marker, 2 line */
+            if (kind == 1) { p.setPen(QPen(c, 2)); p.drawLine(QPointF(lx + 3, ly + 2), QPointF(lx + 3, ly + 10)); }
+            else if (kind == 2) { p.setPen(QPen(c, 2)); p.drawLine(QPointF(lx, ly + 6), QPointF(lx + 9, ly + 6)); }
+            else { p.setPen(Qt::NoPen); p.setBrush(c); p.drawEllipse(QPointF(lx + 4, ly + 6), 3.5, 3.5); p.setBrush(Qt::NoBrush); }
+            p.setPen(dim);
+            const int w = fm.horizontalAdvance(name);
+            p.drawText(QRectF(lx + 12, ly, w + 2, 12), Qt::AlignLeft | Qt::AlignVCenter, name);
+            lx += w + 26;
+        };
+        bool haveLegend = m_series.size() > 1 || !m_markers.isEmpty();
+        if (haveLegend) {
+            for (const Series &s : m_series) legendItem(s.col, s.name, s.style == Steps ? 2 : 0);
+            if (!m_markers.isEmpty()) legendItem(m_markerCol, m_markerName, 1);
+        }
+        if (!m_note.isEmpty()) {
+            p.setPen(dim);
+            p.drawText(QRectF(10, ly, r.width() - 20, 12), Qt::AlignRight | Qt::AlignVCenter, m_note);
+        }
+
+        const double top = haveLegend || !m_note.isEmpty() ? 58 : 44;
+        const QRectF plot(54, top, r.width() - 54 - 12, r.height() - top - 30);
+        m_plot = plot;
+        int total = 0; for (const Series &s : m_series) total += s.pts.size();
+        if (total == 0 || plot.height() < 20) {
+            p.setPen(dim);
+            p.drawText(plot.adjusted(10, 0, -10, 0), Qt::AlignCenter | Qt::TextWordWrap,
+                       m_empty.isEmpty() ? QString("no samples") : m_empty);
             return;
         }
-        qreal minX = m_pts[0].x(), maxX = minX, minY = 0, maxY = m_pts[0].y();
-        for (const QPointF &q : m_pts) { minX = qMin(minX, q.x()); maxX = qMax(maxX, q.x()); maxY = qMax(maxY, q.y()); }
-        if (maxX <= minX) maxX = minX + 1;
-        if (maxY <= minY) maxY = minY + 1;
-        auto mapPt = [&](const QPointF &q) {
-            return QPointF(plot.left() + (q.x() - minX) / (maxX - minX) * plot.width(),
-                           plot.bottom() - (q.y() - minY) / (maxY - minY) * plot.height());
-        };
-        QPolygonF line;
-        for (const QPointF &q : m_pts) line << mapPt(q);
-        QPolygonF area = line;
-        area << QPointF(line.last().x(), plot.bottom()) << QPointF(line.first().x(), plot.bottom());
-        QColor fill = m_col; fill.setAlpha(45);
-        p.setPen(Qt::NoPen); p.setBrush(fill); p.drawPolygon(area);
-        p.setBrush(Qt::NoBrush); p.setPen(QPen(m_col, 1.4)); p.drawPolyline(line);
+
+        /* y grid + labels */
+        p.setFont(f);
+        for (double v : m_yTicks) {
+            const double y = mapY(v);
+            p.setPen(QPen(grid, 1));
+            p.drawLine(QPointF(plot.left(), y), QPointF(plot.right(), y));
+            p.setPen(dim);
+            const QString lab = (m_unit == UnitBytes && !m_log && m_axisDiv == 1.0) ? QString::number(v, 'f', 0) + " B"
+                                                                                 : fmtValue(v, m_unit, true);
+            p.drawText(QRectF(2, y - 7, plot.left() - 6, 14), Qt::AlignRight | Qt::AlignVCenter, lab);
+        }
+        /* x grid + labels */
+        for (double v : niceTicks(m_x0, m_x1, std::max(2, int(plot.width() / 70)))) {
+            const double x = mapX(v);
+            p.setPen(QPen(grid, 1, Qt::DotLine));
+            p.drawLine(QPointF(x, plot.top()), QPointF(x, plot.bottom()));
+            p.setPen(dim);
+            p.drawText(QRectF(x - 30, plot.bottom() + 3, 60, 12), Qt::AlignHCenter | Qt::AlignTop, fmtSeconds(v));
+        }
         p.setPen(dim);
-        p.drawText(QRectF(plot.left() + 2, plot.top() - 2, 120, 12), Qt::AlignLeft | Qt::AlignTop,
-                   QString::number(maxY, 'f', maxY < 10 ? 1 : 0) + " " + m_unit);
-        p.drawText(QRectF(plot.left() + 2, plot.bottom() - 12, 120, 12), Qt::AlignLeft | Qt::AlignBottom,
-                   QString::number(minY, 'f', 0) + " " + m_unit);
-        p.drawText(QRectF(plot.right() - 120, plot.bottom() - 12, 118, 12), Qt::AlignRight | Qt::AlignBottom,
-                   QString("%1 s").arg(maxX - minX, 0, 'f', maxX - minX < 10 ? 2 : 0));
+        p.drawText(QRectF(plot.left(), plot.bottom() + 15, plot.width(), 12), Qt::AlignRight | Qt::AlignTop,
+                   "seconds since the first packet");
+        p.setPen(QPen(grid.darker(m_dark ? 70 : 115), 1));
+        p.drawLine(plot.bottomLeft(), plot.bottomRight());
+        p.drawLine(plot.bottomLeft(), plot.topLeft());
+
+        p.save();
+        p.setClipRect(plot.adjusted(-4, -4, 4, 4));
+        for (double x : m_markers) {
+            const double px = mapX(x);
+            QColor c = m_markerCol; c.setAlpha(170);
+            p.setPen(QPen(c, 1.2));
+            p.drawLine(QPointF(px, plot.bottom()), QPointF(px, plot.bottom() - 9));
+        }
+        for (const Series &s : m_series) {
+            if (s.style == Steps) {
+                QPainterPath path;
+                for (int i = 0; i < s.pts.size(); i++) {
+                    const QPointF q = mapPt(s.pts[i]);
+                    if (i == 0) path.moveTo(q);
+                    else { path.lineTo(q.x(), path.currentPosition().y()); path.lineTo(q); }
+                }
+                p.setPen(QPen(s.col, 1.5)); p.setBrush(Qt::NoBrush);
+                p.drawPath(path);
+            } else {
+                const double rad = s.pts.size() > 3000 ? 1.4 : s.pts.size() > 600 ? 1.9 : 2.5;
+                QColor c = s.col; c.setAlpha(s.pts.size() > 3000 ? 150 : 210);
+                p.setPen(Qt::NoPen); p.setBrush(c);
+                for (const QPointF &q : s.pts) p.drawEllipse(mapPt(q), rad, rad);
+            }
+        }
+        p.restore();
+
+        /* hover */
+        if (m_hover >= 0 && m_hoverSeries >= 0 && m_hoverSeries < m_series.size() &&
+            m_hover < m_series[m_hoverSeries].pts.size()) {
+            const Series &s = m_series[m_hoverSeries];
+            const QPointF v = s.pts[m_hover];
+            const QPointF q = mapPt(v);
+            p.setPen(QPen(txt, 1)); p.setBrush(s.col);
+            p.drawEllipse(q, 4, 4);
+            QString tip = QString("%1 at %2 s").arg(fmtValue(v.y(), m_unit)).arg(v.x(), 0, 'f', 3);
+            if (m_series.size() > 1) tip += " · " + s.name;
+            const int tw = fm.horizontalAdvance(tip) + 12;
+            QRectF box(q.x() + 8, q.y() - 22, tw, 17);
+            if (box.right() > r.right() - 4) box.moveRight(q.x() - 8);
+            if (box.top() < 2) box.moveTop(q.y() + 8);
+            p.setPen(QPen(m_dark ? QColor("#4a4f57") : QColor("#c4c7cd")));
+            p.setBrush(m_dark ? QColor("#15171a") : QColor("#ffffff"));
+            p.drawRoundedRect(box, 4, 4);
+            p.setPen(txt);
+            p.drawText(box, Qt::AlignCenter, tip);
+        }
     }
+
 private:
-    QString m_title, m_sub, m_stat, m_unit;
-    QVector<QPointF> m_pts;
-    QColor m_col = QColor("#27ae60");
-    bool m_dark = true;
+    static QVector<double> niceTicks(double lo, double hi, int target) {
+        QVector<double> out;
+        const double span = hi - lo;
+        if (span <= 0 || target < 1) return out;
+        const double raw = span / target;
+        const double mag = std::pow(10.0, std::floor(std::log10(raw)));
+        const double n = raw / mag;
+        const double step = (n < 1.5 ? 1 : n < 3.5 ? 2 : n < 7.5 ? 5 : 10) * mag;
+        for (double v = std::ceil(lo / step) * step; v <= hi + step * 1e-6; v += step) out << (std::fabs(v) < step * 1e-9 ? 0.0 : v);
+        return out;
+    }
+    static QString fmtSeconds(double v) {
+        if (v >= 100 || v == std::floor(v)) return QString::number(v, 'f', 0);
+        return QString::number(v, 'f', v < 1 ? 2 : 1);
+    }
+    double mapX(double x) const { return m_plot.left() + (x - m_x0) / (m_x1 - m_x0) * m_plot.width(); }
+    double mapY(double y) const {
+        double t;
+        if (m_log) t = (std::log10(std::max(y, m_yMin)) - std::log10(m_yMin)) / (std::log10(m_yMax) - std::log10(m_yMin));
+        else       t = (y - m_yMin) / (m_yMax - m_yMin);
+        return m_plot.bottom() - t * m_plot.height();
+    }
+    QPointF mapPt(const QPointF &q) const { return QPointF(mapX(q.x()), mapY(q.y())); }
+
+    void computeY() {
+        QVector<double> all;
+        for (const Series &s : m_series) for (const QPointF &q : s.pts) all << q.y();
+        m_log = false; m_yMin = 0; m_yMax = 1; m_yTicks.clear();
+        if (all.isEmpty()) return;
+        std::sort(all.begin(), all.end());
+        const double mx = all.last();
+        const double med = all[all.size() / 2];
+        double posMin = 0;
+        for (double v : all) if (v > 0) { posMin = v; break; }
+        if (m_autoLog && med > 0 && posMin > 0 && mx / med > 40.0) {
+            m_log = true;
+            m_yMin = std::pow(10.0, std::floor(std::log10(posMin)));
+            m_yMax = std::pow(10.0, std::ceil(std::log10(mx)));
+            if (m_yMax <= m_yMin) m_yMax = m_yMin * 10;
+            for (double v = m_yMin; v <= m_yMax * 1.001; v *= 10) m_yTicks << v;
+            m_note = m_note.isEmpty() ? QString("log scale") : m_note + " · log scale";
+            return;
+        }
+        /* bytes: steps in whole B / KB / MB, so labels read 16 KB, 32 KB … */
+        const double div = (m_unit == UnitBytes) ? (mx >= 2097152.0 ? 1048576.0 : mx >= 2048.0 ? 1024.0 : 1.0) : 1.0;
+        const double top = mx > 0 ? mx / div : 1;
+        QVector<double> t = niceTicks(0, top, 4);
+        if (t.isEmpty() || t.last() < top) {
+            const double step = t.size() >= 2 ? t[1] - t[0] : top;
+            t << (t.isEmpty() ? step : t.last() + step);
+        }
+        for (double &v : t) v *= div;
+        m_axisDiv = div;
+        m_yTicks = t; m_yMin = 0; m_yMax = t.last() > 0 ? t.last() : 1;
+    }
+
+    QString m_title, m_stat, m_sub, m_note, m_markerName, m_empty;
+    QColor  m_statCol, m_markerCol;
+    Unit    m_unit = UnitMs;
+    bool    m_dark = true, m_autoLog = false, m_log = false;
+    QVector<Series> m_series;
+    QVector<double> m_markers, m_yTicks;
+    double  m_x0 = 0, m_x1 = 1, m_yMin = 0, m_yMax = 1, m_axisDiv = 1;
+    QRectF  m_plot;
+    int     m_hover = -1, m_hoverSeries = -1;
 };
 
 static QString pcFlowLabel(const pc_tcp_flow_t *f)
@@ -11147,11 +11443,27 @@ void ConnectionPopup::showFollowForRow(int row)
     dlg->show();
 }
 
-void ConnectionPopup::showTcpStatsForRow(int row)
+void ConnectionPopup::autotestTls()
 {
-    if (row < 0 || row >= m_rowData.size() || !m_pair) return;
+    int best = -1;
+    for (int i = 0; i < m_rowData.size(); i++)
+        if (m_rowData[i].isTcp && (best < 0 || m_rowData[i].packets > m_rowData[best].packets)) best = i;
+    if (best >= 0) showTlsInfoForRow(best);
+}
+
+QDialog *ConnectionPopup::autotestTcpStats()
+{
+    int best = -1;
+    for (int i = 0; i < m_rowData.size(); i++)
+        if (m_rowData[i].isTcp && (best < 0 || m_rowData[i].packets > m_rowData[best].packets)) best = i;
+    return best >= 0 ? showTcpStatsForRow(best) : nullptr;
+}
+
+QDialog *ConnectionPopup::showTcpStatsForRow(int row)
+{
+    if (row < 0 || row >= m_rowData.size() || !m_pair) return nullptr;
     GPtrArray *flows = loadFlowsForRow(row, false);
-    if (!flows) return;
+    if (!flows) return nullptr;
     const bool dark = isDarkTheme();
     const quint16 port = m_rowData[row].port;
     /* Whole-conversation quality (both directions) as computed for the panel */
@@ -11160,9 +11472,12 @@ void ConnectionPopup::showTcpStatsForRow(int row)
 
     QDialog *dlg = new QDialog(parentWidget());
     dlg->setAttribute(Qt::WA_DeleteOnClose);
+    auto hostOf = [](const char *name, const char *addr) {
+        return (name && *name && g_strcmp0(name, addr) != 0) ? QString("%1 (%2)").arg(QString::fromUtf8(name), QString::fromUtf8(addr))
+                                                             : QString::fromUtf8(addr);
+    };
     dlg->setWindowTitle(QString("TCP Statistics — %1 ↔ %2 : %3")
-                            .arg(QString::fromUtf8(m_pair->src_addr), QString::fromUtf8(m_pair->dst_addr)).arg(port));
-    dlg->resize(760, 760);
+                            .arg(hostOf(m_pair->resolved_src, m_pair->src_addr), hostOf(m_pair->resolved_dst, m_pair->dst_addr)).arg(port));
     QObject::connect(dlg, &QObject::destroyed, [flows]() { packet_analyzer_free_tcp_flows(flows); });
 
     QVBoxLayout *lay = new QVBoxLayout(dlg);
@@ -11176,17 +11491,27 @@ void ConnectionPopup::showTcpStatsForRow(int row)
     lay->addLayout(top);
 
     QTextBrowser *metrics = new QTextBrowser(dlg);
-    metrics->setMaximumHeight(250);
+    metrics->setMaximumHeight(230);
     metrics->setStyleSheet(dark ? "QTextEdit { background:#1d1f23; color:#e6e8eb; border:1px solid #3a3d44; font-size:12px; }"
                                 : "QTextEdit { background:#ffffff; color:#1f2328; border:1px solid #c4c7cd; font-size:12px; }");
     lay->addWidget(metrics);
 
     QGridLayout *grid = new QGridLayout();
-    PcChartWidget *cRtt = new PcChartWidget(dlg), *cSize = new PcChartWidget(dlg),
-                  *cGap = new PcChartWidget(dlg), *cBytes = new PcChartWidget(dlg);
-    grid->addWidget(cRtt, 0, 0);  grid->addWidget(cSize, 0, 1);
-    grid->addWidget(cGap, 1, 0);  grid->addWidget(cBytes, 1, 1);
+    grid->setSpacing(8);
+    PcChartWidget *cRtt = new PcChartWidget(dlg), *cSize = new PcChartWidget(dlg), *cGap = new PcChartWidget(dlg),
+                  *cBytes = new PcChartWidget(dlg), *cWin = new PcChartWidget(dlg), *cBif = new PcChartWidget(dlg);
+    grid->addWidget(cRtt, 0, 0);   grid->addWidget(cSize, 0, 1);  grid->addWidget(cGap, 0, 2);
+    grid->addWidget(cBytes, 1, 0); grid->addWidget(cWin, 1, 1);   grid->addWidget(cBif, 1, 2);
     lay->addLayout(grid, 1);
+    QLabel *hint = new QLabel("Point at a chart to read a value. Time axis: seconds since the first packet of the selected "
+                              "connection(s). Client = the side that opened the connection (sent the SYN).", dlg);
+    hint->setWordWrap(true);
+    hint->setStyleSheet(dark ? "color:#8b9099; font-size:11px;" : "color:#6b7280; font-size:11px;");
+    lay->addWidget(hint);
+    if (QScreen *scr = QGuiApplication::primaryScreen()) {
+        const QRect av = scr->availableGeometry();
+        dlg->resize(qMin(1180, av.width() - 40), qMin(900, av.height() - 40));
+    }
 
     auto update = [=]() {
         const int sel = streamBox->currentIndex() - 1;   /* -1 = all */
@@ -11197,10 +11522,11 @@ void ConnectionPopup::showTcpStatsForRow(int row)
         double t0 = 1e18;
         for (auto *f : use)
             if (f->segs->len) t0 = qMin(t0, g_array_index(f->segs, pc_flow_seg_t, 0).ts);
-        QVector<QPointF> rttPts, sizePts, gapPts, bytePts;
-        QVector<double> rtts, sizes, gaps;
-        quint64 totalBytes[2] = {0, 0}; guint32 segs = 0, dataSegs = 0, retr = 0, syn = 0, fin = 0, rst = 0;
+        QVector<QPointF> rttPts, sizePts[2], gapPts, winPts[2], bifPts[2];
+        QVector<double> rtts, sizes, gaps, retrX, zeroX;
+        quint64 totalBytes[2] = {0, 0}; guint32 segs = 0, dataSegs = 0, retr = 0, syn = 0, fin = 0, rst = 0, zeroWin = 0;
         double hs = -1, tmin = 1e18, tmax = 0;
+        double winMin[2] = {-1, -1}, winMax[2] = {0, 0}, bifMax[2] = {0, 0};
         for (auto *f : use) {
             totalBytes[0] += f->bytes[0]; totalBytes[1] += f->bytes[1]; retr += f->retrans;
             for (guint i = 0; i < f->rtt->len; i++) {
@@ -11210,76 +11536,158 @@ void ConnectionPopup::showTcpStatsForRow(int row)
             double prevData = -1, synTs = -1;
             for (guint i = 0; i < f->segs->len; i++) {
                 const pc_flow_seg_t &sg = g_array_index(f->segs, pc_flow_seg_t, i);
+                const int d = sg.dir ? 1 : 0;
+                const double x = sg.ts - t0;
                 segs++; tmin = qMin(tmin, sg.ts); tmax = qMax(tmax, sg.ts);
                 if (sg.flags & 0x02) { if (sg.flags & 0x10) { if (hs < 0 && synTs > 0) hs = (sg.ts - synTs) * 1000.0; } else synTs = sg.ts; syn++; }
                 if (sg.flags & 0x01) fin++;
                 if (sg.flags & 0x04) rst++;
+                if (sg.retrans) retrX << x;
+                if (sg.zero_win) { zeroX << x; zeroWin++; }
+                if (sg.has_win && !(sg.flags & 0x04)) {
+                    winPts[d] << QPointF(x, sg.win);
+                    if (winMin[d] < 0 || sg.win < winMin[d]) winMin[d] = sg.win;
+                    winMax[d] = qMax(winMax[d], (double)sg.win);
+                }
+                if (sg.has_bif && sg.len > 0) {
+                    bifPts[d] << QPointF(x, sg.bif);
+                    bifMax[d] = qMax(bifMax[d], (double)sg.bif);
+                }
                 if (sg.len > 0) {
                     dataSegs++;
-                    sizePts << QPointF(sg.ts - t0, sg.len); sizes << sg.len;
-                    if (prevData >= 0) { double g = (sg.ts - prevData) * 1000.0; gapPts << QPointF(sg.ts - t0, g); gaps << g; }
+                    sizePts[d] << QPointF(x, sg.len); sizes << sg.len;
+                    if (prevData >= 0) { double g = (sg.ts - prevData) * 1000.0; gapPts << QPointF(x, g); gaps << g; }
                     prevData = sg.ts;
                 }
             }
         }
-        /* cumulative bytes over time across the selected connections */
+        /* cumulative payload per direction */
+        QVector<QPointF> bytePts[2];
         {
-            QVector<QPair<double, quint32>> ev;
+            QVector<QPair<double, quint32>> ev[2];
             for (auto *f : use)
                 for (guint i = 0; i < f->segs->len; i++) {
                     const pc_flow_seg_t &sg = g_array_index(f->segs, pc_flow_seg_t, i);
-                    if (sg.len > 0) ev << qMakePair(sg.ts, sg.len);
+                    if (sg.len > 0) ev[sg.dir ? 1 : 0] << qMakePair(sg.ts, sg.len);
                 }
-            std::sort(ev.begin(), ev.end(), [](const QPair<double,quint32> &a, const QPair<double,quint32> &b) { return a.first < b.first; });
-            double cum = 0;
-            for (auto &e : ev) { cum += e.second; bytePts << QPointF(e.first - t0, cum / 1024.0); }
+            for (int d = 0; d < 2; d++) {
+                std::sort(ev[d].begin(), ev[d].end(), [](const QPair<double,quint32> &a, const QPair<double,quint32> &b) { return a.first < b.first; });
+                double cum = 0;
+                if (!ev[d].isEmpty()) bytePts[d] << QPointF(0, 0);
+                for (auto &e : ev[d]) { cum += e.second; bytePts[d] << QPointF(e.first - t0, cum); }
+                if (!bytePts[d].isEmpty() && tmax > t0) bytePts[d] << QPointF(tmax - t0, cum);
+            }
         }
 
         const double dur = (segs > 1) ? tmax - tmin : 0.0;
-        auto ms = [](double v) { return QString::number(v, 'f', v < 10 ? 2 : 1) + " ms"; };
+        const QString mutedCol = dark ? "#8b9099" : "#6b7280";
+        auto ms = [](double v) { return PcChartWidget::fmtValue(v, PcChartWidget::UnitMs); };
+        auto by = [](double v) { return PcChartWidget::fmtValue(v, PcChartWidget::UnitBytes); };
         QString h = "<table cellspacing='0' cellpadding='3' width='100%'>";
         auto row2 = [&](const QString &k, const QString &v) {
-            h += QString("<tr><td style='color:%1; width:38%;'>%2</td><td>%3</td></tr>")
-                     .arg(dark ? "#8b9099" : "#6b7280", k.toHtmlEscaped(), v);
+            h += QString("<tr><td style='color:%1; width:26%;'>%2</td><td>%3</td></tr>").arg(mutedCol, k.toHtmlEscaped(), v);
         };
-        row2("Segments", QString("%1 (%2 with data) &middot; SYN %3 &middot; FIN %4 &middot; RST %5").arg(segs).arg(dataSegs).arg(syn).arg(fin).arg(rst));
-        row2("Payload", QString("client &rarr; server %1 &middot; server &rarr; client %2").arg(pcFmtBytes(totalBytes[0]), pcFmtBytes(totalBytes[1])));
-        row2("Duration", QString("%1 s%2").arg(dur, 0, 'f', 3)
-                              .arg(dur > 0 ? QString(" &middot; avg %1/s").arg(pcFmtBytes(quint64((totalBytes[0] + totalBytes[1]) / dur))) : QString()));
-        row2("Retransmissions", QString("%1 flagged by Wireshark (%2% of segments)").arg(retr).arg(segs ? retr * 100.0 / segs : 0.0, 0, 'f', 1));
-        row2("Handshake RTT", hs >= 0 ? ms(hs) + " (SYN &rarr; SYN/ACK)" : "n/a");
+        row2("Segments", QString("%1, of which %2 carried data &middot; SYN %3 &middot; FIN %4 &middot; RST %5")
+                             .arg(segs).arg(dataSegs).arg(syn).arg(fin).arg(rst));
+        row2("Payload", QString("client &rarr; server %1 &middot; server &rarr; client %2")
+                            .arg(pcFmtBytes(totalBytes[0]), pcFmtBytes(totalBytes[1])));
+        row2("Duration", QString("%1 s from the first to the last segment%2").arg(dur, 0, 'f', 3)
+                              .arg(dur > 0 ? QString(" &middot; average %1/s").arg(pcFmtBytes(quint64((totalBytes[0] + totalBytes[1]) / dur))) : QString()));
+        QString rtx = QString("%1 flagged by Wireshark (%2% of segments)").arg(retr).arg(segs ? retr * 100.0 / segs : 0.0, 0, 'f', 1);
+        if (haveQuality && retr > 0)
+            rtx += QString("<br/><span style='color:%1;'>Wireshark also flags segments that fill a gap after lost packets "
+                           "and copies made by the capture setup. The quality score below counts only real resends by "
+                           "the endpoints.</span>").arg(mutedCol);
+        row2("Retransmissions", rtx);
+        row2("Handshake RTT", hs >= 0 ? ms(hs) + " (SYN &rarr; SYN/ACK)" : "n/a (no handshake in the capture)");
         if (!rtts.isEmpty())
-            row2("ACK round trip", QString("median %1 &middot; p95 %2 &middot; max %3 &middot; %4 samples")
+            row2("ACK round trip", QString("median %1 &middot; 95% within %2 &middot; slowest %3 &middot; %4 measurements")
                                        .arg(ms(pcPercentile(rtts, 0.5)), ms(pcPercentile(rtts, 0.95)), ms(pcPercentile(rtts, 1.0))).arg(rtts.size()));
-        else row2("ACK round trip", "no samples");
+        else row2("ACK round trip", "no measurements (no data segment and its ACK in the capture)");
+        {
+            QStringList w;
+            const char *side[2] = {"client", "server"};
+            for (int d = 0; d < 2; d++)
+                if (winMin[d] >= 0) w << QString("%1 %2 to %3").arg(side[d], by(winMin[d]), by(winMax[d]));
+            QString wv = w.isEmpty() ? QString("n/a") : w.join(" &middot; ");
+            if (zeroWin) wv += QString(" &middot; <span style='color:#e74c3c;'>zero window %1&times;</span>").arg(zeroWin);
+            row2("Receive window", wv);
+        }
+        if (bifMax[0] > 0 || bifMax[1] > 0)
+            row2("Bytes in flight", QString("largest: client &rarr; server %1 &middot; server &rarr; client %2")
+                                        .arg(by(bifMax[0]), by(bifMax[1])));
         h += "</table>";
         if (haveQuality) {
             h += QString("<p style='margin:8px 0 2px 0;'><b>Connection quality (whole conversation): %1 &middot; %2</b></p><table cellspacing='0' cellpadding='2' width='100%'>")
                      .arg(quality.score).arg(QString::fromUtf8(quality.grade).toHtmlEscaped());
             for (int i = 0; i < quality.n_lines; i++) {
                 const pc_score_line_t &l = quality.lines[i];
-                h += QString("<tr><td style='width:38%;'>%1</td><td>%2</td><td align='right' style='color:%3;'>%4</td></tr>")
+                h += QString("<tr><td style='width:26%;'>%1</td><td>%2</td><td align='right' style='color:%3;'>%4</td></tr>")
                          .arg(QString::fromUtf8(l.label).toHtmlEscaped(), QString::fromUtf8(l.measured).toHtmlEscaped(),
-                              l.penalty > 0 ? "#e67e22" : (dark ? "#8b9099" : "#6b7280"),
+                              l.penalty > 0 ? "#e67e22" : mutedCol,
                               l.penalty > 0 ? QString("&minus;%1").arg(l.penalty, 0, 'f', 0) : QString("ok"));
             }
             h += "</table>";
         }
         metrics->setHtml(h);
 
-        auto statOf = [&](const QVector<double> &v, const QString &unit, bool med) {
-            if (v.isEmpty()) return QString("—");
-            return med ? QString("median %1 %2").arg(pcPercentile(v, 0.5), 0, 'f', 1).arg(unit)
-                       : QString("avg %1 %2").arg(std::accumulate(v.begin(), v.end(), 0.0) / v.size(), 0, 'f', 0).arg(unit);
-        };
-        cRtt->setData("ACK round trip", QString("Data segment → covering ACK · %1 samples").arg(rtts.size()),
-                      statOf(rtts, "ms", true), rttPts, QColor("#2bb3a3"), dark, "ms");
-        cSize->setData("Packet size", QString("TCP payload bytes per data segment · %1 segments").arg(sizes.size()),
-                       statOf(sizes, "B", false), sizePts, QColor("#7ddc6a"), dark, "B");
-        cGap->setData("Inter-arrival", QString("Gap between consecutive data segments · %1 gaps").arg(gaps.size()),
-                      statOf(gaps, "ms", true), gapPts, QColor("#c46bd6"), dark, "ms");
-        cBytes->setData("Bytes transferred", "Cumulative payload", pcFmtBytes(totalBytes[0] + totalBytes[1]),
-                        bytePts, QColor("#4a90d9"), dark, "KB");
+        const QColor cC2S("#3fa7e0"), cS2C("#f0a33a"), cRed("#e74c3c");
+        const double x1 = (tmax > t0) ? tmax - t0 : 1.0;
+        for (PcChartWidget *c : {cRtt, cSize, cGap, cBytes, cWin, cBif}) c->setXRange(0, x1);
+
+        cRtt->setChart("ACK round trip", rtts.isEmpty() ? QString("—") : "median " + ms(pcPercentile(rtts, 0.5)), QColor("#2bb3a3"),
+                       QString("Time from a data segment to the ACK that covers it · %1 measurements").arg(rtts.size()),
+                       PcChartWidget::UnitMs, dark);
+        cRtt->setAutoLog(true);
+        cRtt->setEmptyText("No measurements: needs data segments and the ACKs for them in the capture");
+        cRtt->addSeries("round trip", QColor("#2bb3a3"), rttPts, PcChartWidget::Dots);
+        cRtt->finish();
+
+        cSize->setChart("Payload per segment",
+                        sizes.isEmpty() ? QString("—") : "average " + by(std::accumulate(sizes.begin(), sizes.end(), 0.0) / sizes.size()),
+                        QColor("#7ddc6a"),
+                        QString("TCP payload of each segment that carried data · %1 segments").arg(sizes.size()),
+                        PcChartWidget::UnitBytes, dark);
+        cSize->addSeries("client → server", cC2S, sizePts[0], PcChartWidget::Dots);
+        cSize->addSeries("server → client", cS2C, sizePts[1], PcChartWidget::Dots);
+        cSize->finish();
+
+        cGap->setChart("Gap between data segments", gaps.isEmpty() ? QString("—") : "median " + ms(pcPercentile(gaps, 0.5)),
+                       QColor("#c46bd6"),
+                       QString("Time since the previous data segment, either direction · %1 gaps").arg(gaps.size()),
+                       PcChartWidget::UnitMs, dark);
+        cGap->setAutoLog(true);
+        cGap->addSeries("gap", QColor("#c46bd6"), gapPts, PcChartWidget::Dots);
+        cGap->finish();
+
+        cBytes->setChart("Data transferred", pcFmtBytes(totalBytes[0] + totalBytes[1]), QColor("#4a90d9"),
+                         "Payload bytes sent so far, per direction", PcChartWidget::UnitBytes, dark);
+        cBytes->addSeries("client → server", cC2S, bytePts[0], PcChartWidget::Steps);
+        cBytes->addSeries("server → client", cS2C, bytePts[1], PcChartWidget::Steps);
+        cBytes->finish();
+
+        {
+            double wmin = -1;
+            for (int d = 0; d < 2; d++) if (winMin[d] >= 0 && (wmin < 0 || winMin[d] < wmin)) wmin = winMin[d];
+            cWin->setChart("Receive window", wmin < 0 ? QString("—") : "smallest " + by(wmin), QColor("#e6a117"),
+                           "How much more data each side said it could accept", PcChartWidget::UnitBytes, dark);
+            cWin->setEmptyText("No window values in the capture");
+        cWin->addSeries("client's window", cC2S, winPts[0], PcChartWidget::Steps);
+            cWin->addSeries("server's window", cS2C, winPts[1], PcChartWidget::Steps);
+            if (!zeroX.isEmpty()) cWin->setMarkers("zero window", cRed, zeroX);
+            cWin->finish();
+        }
+
+        cBif->setChart("Bytes in flight", (bifMax[0] > 0 || bifMax[1] > 0) ? "largest " + by(qMax(bifMax[0], bifMax[1])) : QString("—"),
+                       QColor("#4a90d9"),
+                       "Data sent but not yet acknowledged, per sender",
+                       PcChartWidget::UnitBytes, dark);
+        cBif->setEmptyText("None reported: Wireshark computes bytes in flight from the ACKs it sees, "
+                           "so it needs both directions in the capture");
+        cBif->addSeries("client → server", cC2S, bifPts[0], PcChartWidget::Dots);
+        cBif->addSeries("server → client", cS2C, bifPts[1], PcChartWidget::Dots);
+        if (!retrX.isEmpty()) cBif->setMarkers("retransmission", cRed, retrX);
+        cBif->finish();
     };
     QObject::connect(streamBox, &QComboBox::currentIndexChanged, dlg, [update](int) { update(); });
     QObject::connect(bWs, &QPushButton::clicked, dlg, [flows, streamBox, port, this]() {
@@ -11292,6 +11700,7 @@ void ConnectionPopup::showTcpStatsForRow(int row)
     });
     update();
     dlg->show();
+    return dlg;
 }
 
 /* ═══════════════════════════════════════════════════════════════════════════
@@ -12163,7 +12572,52 @@ void ConnectionPopup::showTlsInfoForRow(int row)
                         .arg(dimColor)
                         .arg(QString::fromUtf8(tls->sig_algorithm).toHtmlEscaped());
         }
+        if (tls->kex_group) {
+            html += QString("<tr><td style='color:%1;'>Key Exchange:</td>"
+                            "<td><b>%2</b> <span style='color:%1;'>(%3)</span></td></tr>")
+                        .arg(dimColor)
+                        .arg(QString::fromUtf8(tls->kex_group).toHtmlEscaped())
+                        .arg(QString::fromUtf8(tls->kex_source ? tls->kex_source : "").toHtmlEscaped());
+        }
         html += "</table><br>";
+
+        /* Elliptic-curve cryptography: EC use flagged, P-256 highlighted */
+        {
+            tls_ec_assessment_t ec;
+            packet_analyzer_tls_ec_assess(tls, &ec);
+            html += QString("<h3 style='color:%1; margin-bottom:4px;'>Elliptic-Curve Cryptography</h3>").arg(headingColor);
+            const QString redBg  = dark ? "#7f1d1d" : "#fee2e2", redFg = dark ? "#fecaca" : "#991b1b";
+            const QString ambBg  = dark ? "#78350f" : "#fef3c7", ambFg = dark ? "#fde68a" : "#92400e";
+            const QString greyBg = dark ? "#374151" : "#e5e7eb", greyFg = dark ? "#d1d5db" : "#374151";
+            auto badge = [&](const QString &t, const QString &bg, const QString &fg) {
+                return QString("<span style='background:%1; color:%2; padding:2px 8px; font-weight:bold;'>&nbsp;%3&nbsp;</span>")
+                           .arg(bg, fg, t.toHtmlEscaped());
+            };
+            QString verdict;
+            if (ec.any_p256)    verdict = badge("P-256 in use", redBg, redFg);
+            else if (ec.any_ec) verdict = badge("EC in use", ambBg, ambFg);
+            else                verdict = badge("No elliptic curves seen", greyBg, greyFg);
+            html += QString("<p style='margin:2px 0 4px 0;'>%1</p>").arg(verdict);
+            auto part = [&](const QString &label, bool isEc, bool isP256, const QString &detail) {
+                QString b = isP256 ? badge("P-256", redBg, redFg)
+                          : isEc   ? badge("EC", ambBg, ambFg)
+                                   : badge("no", greyBg, greyFg);
+                return QString("<tr><td style='color:%1;'>%2</td><td>%3</td><td>%4</td></tr>")
+                           .arg(dimColor, label, b, detail.toHtmlEscaped());
+            };
+            const tls_cert_info_t *leaf = tls->certificates ? (const tls_cert_info_t *)tls->certificates->data : nullptr;
+            QString certText = pcCertKeyText(leaf);
+            if (certText.isEmpty()) certText = tls->certificates ? QString("not decoded")
+                                               : QString("not visible (encrypted in TLS 1.3, or not captured)");
+            html += "<table cellpadding='3'>";
+            html += part("Key exchange:", ec.kex_ec, ec.kex_p256,
+                         tls->kex_group ? QString::fromUtf8(tls->kex_group)
+                                        : (ec.kex_ec ? QString("ECDHE (curve not decoded)") : QString("not seen")));
+            html += part("Certificate key:", ec.cert_ec, ec.cert_p256, certText);
+            html += part("Signature:", ec.sig_ec, ec.sig_p256,
+                         tls->sig_algorithm ? QString::fromUtf8(tls->sig_algorithm) : QString("not seen"));
+            html += "</table><br>";
+        }
 
         /* Fingerprints (JA4 / JA4S) — only shown when available */
         if (tls->ja4 || tls->ja4s) {
@@ -12210,6 +12664,18 @@ void ConnectionPopup::showTlsInfoForRow(int row)
                                     "<td><b>%2</b></td></tr>")
                                 .arg(dimColor)
                                 .arg(QString::fromUtf8(cert->issuer_cn).toHtmlEscaped());
+                }
+                {
+                    const QString ck = pcCertKeyText(cert);
+                    if (!ck.isEmpty()) {
+                        const bool p256 = pc_name_is_p256_ui(cert->key_curve);
+                        html += QString("<tr><td style='color:%1;'>Public Key:</td>"
+                                        "<td><b%2>%3</b>%4</td></tr>")
+                                    .arg(dimColor)
+                                    .arg(p256 ? QString(" style='color:%1;'").arg(dark ? "#fca5a5" : "#b91c1c") : QString())
+                                    .arg(ck.toHtmlEscaped())
+                                    .arg(p256 ? " &nbsp;<b>P-256</b>" : "");
+                    }
                 }
                 if (cert->serial_number) {
                     html += QString("<tr><td style='color:%1;'>Serial Number:</td>"
@@ -12310,6 +12776,15 @@ void ConnectionPopup::showTlsInfoForRow(int row)
     if (m_autoCloseTimer) m_autoCloseTimer->stop();
     m_contextMenuActive = true;
     hide();
+    if (!g_pcTlsShotPath.isEmpty()) {
+        const QString shotPath = g_pcTlsShotPath;
+        g_pcTlsShotPath.clear();
+        QTimer::singleShot(1500, dlg, [dlg, shotPath]() {
+            const bool ok = dlg->grab().save(shotPath);
+            qInfo("PacketCircle autotest: %s %s", ok ? "wrote" : "FAILED", qPrintable(shotPath));
+            dlg->close();
+        });
+    }
     dlg->exec();
     deleteLater();
 }

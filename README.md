@@ -4,7 +4,7 @@
   <img src="PacketCircle.png" alt="PacketCircle Logo" width="128">
 </p>
 
-[![Version](https://img.shields.io/badge/version-0.6.3-blue.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.6.4-blue.svg)](CHANGELOG.md)
 [![Status](https://img.shields.io/badge/status-public%20beta-orange.svg)](CHANGELOG.md)
 [![License: GPL v2](https://img.shields.io/badge/License-GPL%20v2-blue.svg)](LICENSE)
 [![Wireshark](https://img.shields.io/badge/Wireshark-4.0.x%20%7C%204.2.x%20%7C%204.4.x%20%7C%204.6.x%20%7C%205.0.x-1679A7.svg)](https://www.wireshark.org/)
@@ -13,9 +13,9 @@
 [![Linux](https://img.shields.io/badge/Linux-x86__64-FCC624.svg?logo=linux&logoColor=black)](installer/linux-x86_64/)
 [![Windows](https://img.shields.io/badge/Windows-x86__64-0078D6.svg?logo=windows&logoColor=white)](installer/windows-x86_64/)
 
-**A native Wireshark plugin that turns packet captures into interactive circle and graph diagrams** — with protocol color coding, deep protocol inspection, traffic volume indicators, and PDF report export.
+**A native Wireshark plugin that turns packet captures into interactive circle and graph diagrams** — with protocol color coding (the legend lists the real protocols in the capture), deep protocol inspection, traffic volume indicators, and PDF report export.
 
-> **Beta Status**: v0.6.3, fully functional, actively developed. Report issues via [GitHub Issues](https://github.com/netwho/PacketCircle/issues).
+> **Beta Status**: v0.6.4, fully functional, actively developed. Report issues via [GitHub Issues](https://github.com/netwho/PacketCircle/issues).
 
 ---
 
@@ -45,15 +45,17 @@
 |---|---|
 | **Circle visualization** | Hosts as nodes, connections as arcs — colored by protocol, sized by volume |
 | **Graph view** | Interactive node-link topology diagram with 8 layouts, TCP Quality / Expert Info / Anomaly Score / High Risk edge coloring, node color modes, and score breakdowns — on by default (beta), the installer can leave it off |
-| **Connection panel** | Click a line: per-port breakdown, TCP Quality grade and Expert Info counts in a panel docked beside the circle, with Filter, Follow TCP, TCP Details, TCP Stats (RTT / throughput / sequence charts) and Compare |
+| **Connection panel** | Click a line: per-port breakdown, TCP Quality grade and Expert Info counts in a panel docked beside the circle, with Filter, Follow TCP, TCP Details, TCP Stats (six charts: ACK round trip, segment size, gaps, data transferred, receive window, bytes in flight) and Compare |
 | **TCP Quality & Expert Info** | 0–100 score per TCP connection from Wireshark's TCP analysis (resets, retransmissions, zero window, handshake time), plus Wireshark's Expert Info per connection |
+| **Process on the capturing host** | The conversation panel shows `Process: curl (pid 3321)` when the capture carries process information (macOS: `sudo /usr/sbin/tcpdump -i pktap,en1 -P -w capture.pcapng`) |
+| **Host names** | Names learned from the capture (DNS, LLMNR, mDNS, NetBIOS, DHCP, TLS server name, HTTP Host) in the circle, list, graph, panel and report; switch with the **Hosts: Name / Address** control |
 | **Compare conversations** | Set a slow or failing conversation against a good one from the same capture — better / worse verdict per value |
-| **20+ protocol info dialogs** | One click on the protocol button (or right-click a port): TLS certs, HTTP headers, FTP credentials, DNS answers, SSH key exchange, Kerberos tickets, and more |
+| **20+ protocol info dialogs** | One click on the protocol button (or right-click a port): TLS certs with key exchange and **EC / P-256** flags per connection (see which cryptography each conversation uses), HTTP headers, FTP credentials, DNS answers, SSH key exchange, Kerberos tickets, and more |
 | **Wi-Fi monitoring mode** | Visualize 802.11 captures with RSSI signal-quality color coding |
 | **Smart search** | Search by IP, CIDR, port (`TCP 443`), protocol keyword (`TLS`, `SSH`, `SNMP`, …), or any Wireshark display filter |
 | **Wireshark integration** | Apply display filters, follow TCP streams, open throughput/RTT graphs — all from within PacketCircle |
 | **ntopng & Malcolm/Arkime** | One-click send to ntopng or upload PCAP to Malcolm/Arkime with automatic Arkime session filter |
-| **PDF reports** | Summary, Detailed or Field guide: capture facts (with SHA-256), the circle, top hosts and IP pairs, ports, protocols, TCP analysis (RTT, retransmissions, quality grades, conversations to look at first) and Expert findings, with contents and page numbers |
+| **PDF reports** | Summary, Detailed or Field guide: capture facts (with SHA-256), the circle, top hosts and IP pairs, ports, protocols, TCP analysis (RTT, retransmissions, quality grades, conversations to look at first), Expert findings and an optional EC / P-256 cryptography section, with contents and page numbers |
 | **Cross-platform** | macOS Universal Binary (Intel + Apple Silicon), Linux x86_64, Windows x86_64 — Wireshark 4.x and 5.0 |
 
 ---
@@ -86,7 +88,7 @@
 
 ---
 
-> **Beta — v0.6.3:** The Graph View, first introduced in v0.5.2, is installed by default. It is still in beta; behaviour and UI may change in future releases.
+> **Beta — v0.6.4:** The Graph View, first introduced in v0.5.2, is installed by default. It is still in beta; behaviour and UI may change in future releases.
 
 ### Graph View — Star Layout with TCP Window Analysis
 
@@ -156,9 +158,9 @@ Each zip holds the installer and the plugin builds for that platform. No git or 
 
 | Platform | Download | Then |
 |---|---|---|
-| **macOS** (Apple Silicon + Intel) | **[⬇ PacketCircle-v0.6.3-macOS-universal.zip](https://github.com/netwho/PacketCircle/raw/main/downloads/PacketCircle-v0.6.3-macOS-universal.zip)** | in Terminal, in the unzipped folder: `./install.sh` |
-| **Linux** x86_64 | **[⬇ PacketCircle-v0.6.3-Linux-x86_64.zip](https://github.com/netwho/PacketCircle/raw/main/downloads/PacketCircle-v0.6.3-Linux-x86_64.zip)** | in the unzipped folder: `./install.sh` |
-| **Windows** x64 | **[⬇ PacketCircle-v0.6.3-Windows-x86_64.zip](https://github.com/netwho/PacketCircle/raw/main/downloads/PacketCircle-v0.6.3-Windows-x86_64.zip)** | double-click `install.bat` in the unzipped folder |
+| **macOS** (Apple Silicon + Intel) | **[⬇ PacketCircle-v0.6.4-macOS-universal.zip](https://github.com/netwho/PacketCircle/raw/main/downloads/PacketCircle-v0.6.4-macOS-universal.zip)** | in Terminal, in the unzipped folder: `./install.sh` |
+| **Linux** x86_64 | **[⬇ PacketCircle-v0.6.4-Linux-x86_64.zip](https://github.com/netwho/PacketCircle/raw/main/downloads/PacketCircle-v0.6.4-Linux-x86_64.zip)** | in the unzipped folder: `./install.sh` |
+| **Windows** x64 | **[⬇ PacketCircle-v0.6.4-Windows-x86_64.zip](https://github.com/netwho/PacketCircle/raw/main/downloads/PacketCircle-v0.6.4-Windows-x86_64.zip)** | double-click `install.bat` in the unzipped folder |
 
 If `./install.sh` is refused, run `bash install.sh`. The installer detects your Wireshark version and installs the matching build.
 
@@ -184,14 +186,14 @@ Then run the installer for your platform from the `installer/` directory:
 All installers offer two **versions** and two **feature sets**:
 
 **Version:**
-- `v.0.6.3` (latest, default — just press Enter) — new PDF reports (Summary / Detailed / Field guide), Wireshark 5.0 support, native-style Circle view with docked connection panel, TCP Quality score, Expert Info, Follow TCP / TCP Details / TCP Stats, compare conversations, protocol button for detected protocols
+- `v.0.6.4` (latest, default — just press Enter) — TCP Stats with six charts, host names from the capture, legend with the real protocols found, EC / P-256 detection in TLS Information and reports, process name of the capturing host; PDF reports (Summary / Detailed / Field guide), Wireshark 5.0 support, native-style Circle view with docked connection panel, TCP Quality score, Expert Info, Follow TCP / TCP Details / TCP Stats, compare conversations, protocol button for detected protocols
 - `v.0.4.7` — stable legacy release (Wireshark 4.x only)
 
-**Feature set** (v.0.6.3 only):
+**Feature set** (v.0.6.4 only):
 - `Full` (default — just press Enter) — Circle view, Table view, Wi-Fi mode, protocol analyses, PDF reports, ntopng/Malcolm integration, plus the **Graph View** beta (interactive topology diagrams, 8 layout modes, TCP Quality / Expert Info / Anomaly / High Risk edge colours)
 - `Without Graph View` — everything above except the Graph View
 
-> The default is v.0.6.3 Full. Just press Enter at each prompt to install it.
+> The default is v.0.6.4 Full. Just press Enter at each prompt to install it.
 
 ---
 

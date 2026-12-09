@@ -705,10 +705,6 @@ void CircleWidget::paintEvent(QPaintEvent *event)
                     protocol_match = true;
             }
             /* Also check has_tcp/has_udp for mixed pairs */
-            if (pair->has_tcp && m_enabled_protocols.contains("TCP"))
-                protocol_match = true;
-            if (pair->has_udp && m_enabled_protocols.contains("UDP"))
-                protocol_match = true;
             if (!protocol_match)
                 continue;  /* Skip this pair - no matching protocol enabled */
         }

@@ -36,9 +36,23 @@ enum PcReportSection {
     PCR_PROTOCOLS,
     PCR_TCP,
     PCR_EXPERT,
+    PCR_CRYPTO,                /* EC / P-256 usage in TLS sessions (off by default) */
     PCR_GLOSSARY,
     PCR_CLOSING,
     PCR_COUNT
+};
+
+/* One TLS session for the Cryptography section (filled by the UI from the capture). */
+struct PcCryptoRow {
+    QString a, b;              /* endpoints (display names) */
+    int     port = 0;
+    QString sni, version, cipher;
+    QString kex;               /* key-exchange group, e.g. "secp256r1 (23)" */
+    QString certKey;           /* e.g. "EC secp256r1" / "RSA" (leaf certificate) */
+    QString sig;               /* signature algorithm */
+    bool kexEC = false, certEC = false, sigEC = false;
+    bool kexP256 = false, certP256 = false, sigP256 = false;
+    bool certSeen = false;     /* a certificate was visible (not encrypted TLS 1.3) */
 };
 
 struct PcReportOptions {
@@ -53,7 +67,10 @@ struct PcReportOptions {
     QList<QPair<QString, QColor>> circleLegend;       /* protocol colours on the circle */
     QString circleNote;                               /* "Top 25 pairs by packets" … */
 
-    PcReportOptions() { for (bool &b : include) b = true; }
+    QList<PcCryptoRow> crypto;                        /* TLS sessions analysed (PCR_CRYPTO) */
+    int     cryptoScanned = 0;                        /* connections examined for TLS      */
+
+    PcReportOptions() { for (bool &b : include) b = true; include[PCR_CRYPTO] = false; }
 };
 
 const char *pc_report_section_title(int section);

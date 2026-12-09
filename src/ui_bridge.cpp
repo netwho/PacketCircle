@@ -254,7 +254,10 @@ void circle_vis_autotest_init(void)
         circle_vis_open_window(cf);
         if (g_main_window)
             g_main_window->writeAutotestReports(out);
-        if (!g_getenv("PC_REPORT_AUTOTEST_KEEP"))
+        const bool quit = !g_getenv("PC_REPORT_AUTOTEST_KEEP");
+        if (g_main_window && g_getenv("PC_UI_AUTOTEST"))
+            g_main_window->writeAutotestShots(out, quit);   /* quits when done */
+        else if (quit)
             QCoreApplication::quit();
     });
     t->start();

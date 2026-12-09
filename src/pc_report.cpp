@@ -470,6 +470,10 @@ Note sectionNote(int s)
         "Wireshark Expert Info read from the protocol tree of every packet, per conversation.",
         "Totals per severity, one card per finding type (what it means, when it is often harmless) and the warnings and errors per conversation.",
         "Work from errors to warnings. Many findings are normal at the start of a capture or with SPAN ports; the notes on each card say when." };
+    case PCR_CRYPTO: return {
+        "The TLS handshakes in the capture: ServerHello key share or ServerKeyExchange curve, the server certificate public key and the handshake signature algorithm.",
+        "One row per TLS session: key-exchange group, certificate key type and curve, signature algorithm and whether an elliptic curve (EC) or P-256 is involved.",
+        "P-256 (secp256r1, prime256v1) is the most common NIST curve. EC is flagged wherever a curve is used for key exchange, certificate key or signature. In TLS 1.3 the certificate is encrypted, so only the key exchange and signature algorithm are visible." };
     case PCR_GLOSSARY: return {
         "PacketCircle report vocabulary.",
         "Plain-language definitions with the page of the section that uses each term.",
@@ -632,6 +636,7 @@ private:
     void tcp();
     void expertTypeTable(int limit);
     void expert();
+    void crypto();
     void glossary();
     void closing();
     void summaryReport();
@@ -829,6 +834,7 @@ QStringList Renderer::contents() const
     add(PCR_PROTOCOLS);
     if (d.tcpConvs > 0) add(PCR_TCP);
     if (!d.expertTypes.isEmpty()) add(PCR_EXPERT);
+    add(PCR_CRYPTO);
     add(PCR_GLOSSARY); add(PCR_CLOSING);
     return t;
 }
@@ -1236,6 +1242,50 @@ void Renderer::expert()
     }
 }
 
+void Renderer::crypto()
+{
+    const QList<PcCryptoRow> &rows = o.crypto;
+    int ec = 0, p256 = 0;
+    for (const PcCryptoRow &r : rows) {
+        if (r.kexEC || r.certEC || r.sigEC) ec++;
+        if (r.kexP256 || r.certP256 || r.sigP256) p256++;
+    }
+    cards({{"TLS sessions", grouped(rows.size())},
+           {"Using elliptic curves", grouped(ec)},
+           {"Using P-256", grouped(p256)},
+           {"Without EC", grouped(rows.size() - ec)}}, 4);
+    if (rows.isEmpty()) {
+        para(QString("No TLS handshakes were found in the %1 connections examined. Encrypted sessions that start before the capture, "
+                     "or ports Wireshark does not decode as TLS, are not visible here.").arg(o.cryptoScanned), 9.5, MUTED);
+        return;
+    }
+    QVector<QVector<Cell>> t;
+    for (const PcCryptoRow &r : rows) {
+        const bool anyEC = r.kexEC || r.certEC || r.sigEC;
+        const bool anyP = r.kexP256 || r.certP256 || r.sigP256;
+        QString flag = anyP ? "P-256" : (anyEC ? "EC" : "no EC");
+        QColor fc = anyP ? RED : (anyEC ? AMBER : GREY);
+        QString conv = QString("%1 <-> %2 :%3").arg(r.a, r.b).arg(r.port);
+        QString cert = r.certSeen ? r.certKey : (r.version.contains("1.3") ? QStringLiteral("encrypted") : QStringLiteral("not seen"));
+        QString ver = r.version;
+        int p = ver.indexOf(" (");
+        if (p > 0) ver = ver.left(p);
+        ver.remove(QStringLiteral("TLS "));
+        auto bare = [](QString s) { int q = s.indexOf(" ("); return q > 0 ? s.left(q) : s; };
+        const QString kex = r.kex.isEmpty() ? QStringLiteral("-") : bare(r.kex);
+        const QString sig = r.sig.isEmpty() ? QStringLiteral("-") : bare(r.sig);
+        t.append({c(conv), c(ver), Cell{kex, r.kexP256 ? RED : INK, QColor()},
+                  Cell{cert, r.certP256 ? RED : INK, QColor()},
+                  Cell{sig, r.sigP256 ? RED : INK, QColor()}, dot(flag, fc)});
+    }
+    h2("Sessions");
+    table({{"Conversation", 140, false}, {"TLS", 36, false}, {"Key exchange", 66, false},
+           {"Certificate key", 76, false}, {"Signature", 116, false}, {"Flag", 52, false}}, t);
+    para("Red marks P-256 (secp256r1 / prime256v1), including hybrid groups that contain it. Amber marks other elliptic curves "
+         "(x25519, P-384, ECDSA ...). In TLS 1.3 the certificate and the handshake signature are encrypted: only the key-exchange group is visible there, unless the capture has decryption keys.",
+         8.8, MUTED);
+}
+
 void Renderer::glossary()
 {
     const QString tcpT = QString::fromUtf8(pc_report_section_title(PCR_TCP));
@@ -1309,6 +1359,7 @@ void Renderer::summaryReport()
         if (!d.problems.isEmpty()) { h2("Conversations to look at first"); problemTable(6, false); }
     }
     if (on(PCR_EXPERT) && !d.expertTypes.isEmpty()) { h2("Expert findings"); expertTypeTable(8); }
+    if (on(PCR_CRYPTO)) { h2("Cryptography (EC / P-256)"); crypto(); }
     if (on(PCR_CLOSING)) { h2("Summary"); closing(); }
 }
 
@@ -1322,6 +1373,7 @@ void Renderer::fullReport()
     if (on(PCR_PROTOCOLS)) { section(PCR_PROTOCOLS); protocols(16, true); }
     if (on(PCR_TCP) && d.tcpConvs > 0)              { section(PCR_TCP); tcp(); }
     if (on(PCR_EXPERT) && !d.expertTypes.isEmpty()) { section(PCR_EXPERT); expert(); }
+    if (on(PCR_CRYPTO))    { section(PCR_CRYPTO); crypto(); }
     if (on(PCR_GLOSSARY))  { section(PCR_GLOSSARY); glossary(); }
     if (on(PCR_CLOSING))   { section(PCR_CLOSING); closing(); }
 }
@@ -1364,6 +1416,7 @@ const char *pc_report_section_title(int s)
     case PCR_PROTOCOLS: return "Top protocols";
     case PCR_TCP:       return "TCP analysis";
     case PCR_EXPERT:    return "Expert findings";
+    case PCR_CRYPTO:    return "Cryptography (EC / P-256)";
     case PCR_GLOSSARY:  return "Field glossary";
     case PCR_CLOSING:   return "Summary";
     default:            return "";

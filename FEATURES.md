@@ -31,10 +31,12 @@ The panel shows the per-port breakdown, the **TCP Quality** score and grade, Wir
 | **Filter** | Apply a Wireshark display filter for this connection |
 | **Follow TCP** | Wireshark's Follow TCP Stream dialog, reassembled by Wireshark |
 | **TCP Details** | Transport details: flags, window sizes, MSS, SACK / timestamps / window scale, RTT, retransmissions |
-| **TCP Stats** | RTT, throughput and sequence-number charts with percentiles |
+| **TCP Stats** | Six charts with axes: ACK round trip, segment size, gaps, data transferred, receive window, bytes in flight |
 | **Compare** | Compare this conversation (A, reference) with another one in the same capture (B, suspect): side-by-side values with better / worse verdicts, a *Show differences only* switch and a summary |
 | **Protocol button** | Named after the protocol detected on the selected port (HTTP, FTP, DNS, TLS, SSH, SMB, …) and opens that protocol's analysis dialog; shown only when PacketCircle has an analysis for it |
 | **Score** | The Score dialog: TCP Quality with every penalty, TCP analysis counters, Expert Info messages with a filter button, and the Anomaly Score breakdown |
+
+The panel header also shows a **Process:** line (for example `Process: curl (pid 3321)`) when the capture carries process information of the capturing host (pcapng from macOS PKTAP, for example `sudo /usr/sbin/tcpdump -i pktap,en1 -P -w capture.pcapng`); it is left out when the capture has none.
 
 Right-click a port row in the panel for the same actions plus every protocol info dialog that applies (see [Protocol Information Dialogs](#protocol-information-dialogs)).
 
@@ -307,13 +309,13 @@ The gear icon in the toolbar opens the consolidated settings dialog:
 
 ### PDF Report
 
-Click **PDF** to generate a 3-page report:
+Click **PDF** to open the report dialog: pick the report type, the sections to include and the paper size (A4 or US Legal, portrait).
 
-- **Page 1 — Cover page:** PacketCircle logo, report title, and configurable metadata fields (Company Name, Prepared by, Project, Comments, Date)
-- **Page 2 — Report page:** The currently active view (Circle, Table, or Graph) at high resolution; the full communication pair list; a protocol legend (Circle/Table) or graph legend (Graph) below the visualization
-- **Page 3 — Explanation page:** Plain-language interpretation guidance for the active view, plus common sections covering the pair list, active filters, Top-N setting, and metric
+- **Summary:** cover, the circle and an "At a glance" page (capture facts, top hosts and protocols, busiest conversations, TCP health, Expert findings)
+- **Detailed:** one section per page — capture facts (with SHA-256), the circle, hosts, IP pairs, ports, protocols, TCP analysis, Expert findings, and an optional **Cryptography (EC / P-256)** section
+- **Field guide:** the Detailed report plus a "how to read" note on every section and a glossary
 
-Paper size (A4 or Legal, landscape) and all cover page fields are configured in **Settings → Configure Reports…**. Settings are saved in `~/.PacketCircle/settings.ini`.
+The **Cryptography (EC / P-256)** section lists every TLS session with its key exchange, certificate key and signature, and flags elliptic-curve use per connection (P-256 highlighted). It is off by default; tick it in the dialog. Cover fields are set in **Settings → Configure Reports…**. Settings are saved in `~/.PacketCircle/settings.ini`.
 
 ---
 
@@ -329,7 +331,7 @@ Paper size (A4 or Legal, landscape) and all cover page fields are configured in 
 | **Select Results** | Select only the pairs matching the current search |
 | **Filter** | Apply Wireshark display filter for selected pairs |
 | **Clear Filter** | Remove display filter and show all traffic |
-| **PDF** | Export 3-page PDF report (cover, visualization + pair list, explanation) |
+| **PDF** | Open the PDF report dialog (Summary / Detailed / Field guide, sections on or off) |
 | **Line Thickness** | Toggle proportional line weight on/off |
 | **Edge** (Graph) | Select edge color encoding: Protocol / TCP Window / TCP Quality / Response Time / Throughput / Anomaly Score / High Risk / Expert Info |
 | **Node** (Graph) | Select node color encoding: Service/Port / Role (Int/Ext) / Protocol / Function |

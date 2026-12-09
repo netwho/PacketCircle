@@ -2,6 +2,84 @@
 
 All notable changes to PacketCircle will be documented in this file.
 
+## [0.6.4] - 2026-12-09 — TCP Stats charts, host names, higher-level protocols, EC / P-256 detection
+
+### TCP Stats
+- Six charts in two rows instead of four: ACK round trip, payload per segment, gap between data
+  segments, data transferred, **receive window** (new) and **bytes in flight** (new).
+- Every chart has a y-axis with values and units, gridlines, and an x-axis in seconds since the first
+  packet; all six share the same time range. Byte axes step in whole B / KB / MB.
+- Per-sample values are drawn as dots instead of a filled line, so quiet stretches no longer show as
+  long diagonal ramps. Round trip and gaps switch to a log scale (marked "log scale") when a few
+  outliers would flatten everything else.
+- Client → server and server → client in their own colours with a legend; the window chart shows
+  each side's advertised window (scaled) with zero-window moments marked in red; bytes in flight
+  per sender with retransmissions marked in red.
+- Pointing at a chart shows the value and time of the nearest point.
+- Clearer descriptions ("Time from a data segment to the ACK that covers it · 180 measurements") and
+  a note under the charts explaining the time axis and which side is the client. Empty charts say why
+  (e.g. bytes in flight needs both directions in the capture).
+- Summary text: "95% within" and "slowest" for round trips, receive window range per side with
+  zero-window count, largest bytes in flight per direction, and a note why Wireshark's retransmission
+  count differs from the quality score's endpoint retransmissions.
+- Window title shows host names with their addresses.
+
+### Host names
+- New **Hosts: Name | Address** control in the control bar (saved between sessions).
+- Names learned from the capture during the normal analysis pass, ranked as in PacketCircle Native:
+  DNS answers (A / AAAA / PTR) > LLMNR > mDNS > NetBIOS name service, NetBIOS browser announcements
+  and DHCP host names > TLS server name and HTTP Host. Wireshark's own name resolution still comes
+  first when it gives a name. GUID-style mDNS names and service records are ignored.
+- Used in the circle, conversation list, Graph view, connection panel, TCP Stats and the PDF report.
+- The conversation list shortens host names by dropping the domain first ("excellent-client.lab" →
+  "excellent-client"); hovering a row shows the full names with their addresses.
+
+### Higher-level protocols in the legend
+- The protocol legend no longer has fixed categories: it lists the **real protocols found in the
+  capture**, most conversations first (TLS, HTTP, SSH, SMB, Kerberos, DNS, SNMP, STP, ARP, TCP, UDP ...),
+  each with its circle colour and a checkbox. A protocol that is in the capture but not among the
+  conversations currently shown (Top 10/25/50) is greyed out with a dash. The list scrolls when it is long;
+  hovering an entry shows how many conversations use it.
+- Protocols are recognised from what Wireshark actually decoded, not from port numbers, so TLS on 8443
+  or SSH on 2222 is found too: TLS, DTLS, QUIC, HTTP, SSH, SMB, RDP, FTP, Telnet, Kerberos, LDAP, SQL,
+  SMTP, IMAP, POP3, SIP, RTP, LLMNR, NBNS, SSDP, DHCPv6, SNMP, Syslog, NTP, RADIUS (plus DNS, mDNS,
+  DHCP, routing and bridge protocols as before). A conversation is listed under its main protocol, so
+  unchecking TCP leaves the TLS conversations, and unchecking TLS hides them.
+- Circle colours, the protocol list, the search box and the "Raw TCP" score hint follow the new names.
+- The connection panel's protocol button and the context-menu entry now also work for non-standard
+  ports, using the protocol detected on that port.
+
+### Process name
+- The **conversation (connection) panel** now shows the **process** on the capturing host behind a
+  conversation ("Process: curl (pid 3321)") when the capture carries process information. Several
+  processes are listed together (macOS also attributes some packets to `kernel_task`). Hidden when the
+  capture has none.
+- How to capture it on macOS: Wireshark's own tools (dumpcap, tshark) drop the PKTAP metadata, Apple's
+  tcpdump keeps it: `sudo /usr/sbin/tcpdump -i pktap,en1 -P -w capture.pcapng`. Wireshark shows it as
+  `frame.darwin.process_info`.
+
+### EC / P-256 detection (TLS)
+- TLS Information shows the **key exchange** (TLS 1.3 key share group or TLS 1.2 ServerKeyExchange
+  curve), the **public key of each certificate** (EC curve or RSA) and a new
+  **Elliptic-Curve Cryptography** block: key exchange, certificate key and signature each flagged
+  as EC or highlighted as **P-256** (secp256r1 / prime256v1, including hybrid groups that contain it).
+- EC use is reported **per connection**, in the TLS Information dialog and in the report, so you can see
+  which cryptography each conversation actually uses (useful for an inventory of what is in use today).
+- New report section **Cryptography (EC / P-256)**: one row per TLS session with key exchange,
+  certificate key, signature and an EC / P-256 flag, plus counts. Off by default; tick it in the PDF
+  dialog. In the Summary report it appears as a short block when ticked.
+- In TLS 1.3 the certificate and the handshake signature are encrypted, so only the key-exchange group
+  is visible there unless the capture has decryption keys; the panel and report say so.
+- Fixed: the TLS version could show "TLS 1.0" (the record-layer value of a ClientHello) and the
+  signature algorithm could show the last entry of the ClientHello's offered list; both now come from
+  the ServerHello / ServerKeyExchange. Certificate chains are found again with Wireshark 5.
+
+### Testing
+- `PC_UI_AUTOTEST=1` together with `PC_REPORT_AUTOTEST=<folder>` also saves pictures of the window
+  with names and with addresses, the connection panel and the TCP Stats dialog of the busiest TCP
+  conversation, then quits. `PC_AUTOTEST_PAIR=<address>` picks the conversation and
+  `PC_AUTOTEST_TLS=1` also saves the TLS Information dialog.
+
 ## [0.6.3] - 2026-12-08 — New PDF report (modelled on PacketCircle Native)
 
 ### PDF report

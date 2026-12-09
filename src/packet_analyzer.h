@@ -69,6 +69,7 @@ typedef struct _comm_pair {
     gchar *top_protocol;  /* Highest protocol observed */
     gboolean is_mac;      /* TRUE if MAC addresses, FALSE if IP */
     GHashTable *dst_ports; /* Destination port -> port_stats_t* (per-port protocol + count) */
+    GHashTable *processes; /* "name\tpid" (gchar*) -> packet count (GUINT_TO_POINTER); local capturing-host process, NULL if the capture has none */
 
     /* --- Wi-Fi monitor mode fields (only populated when is_wifi == TRUE) --- */
     gboolean is_wifi;       /* TRUE if this pair comes from a Wi-Fi monitor capture */
@@ -157,6 +158,12 @@ typedef struct _comm_pair {
     /* Frame numbers of this pair (ascending), recorded in the main pass so that
      * per-conversation extracts re-dissect only these frames. */
     GArray  *frame_nums;
+
+    /* Host names (NULL = none known): Wireshark's own resolution when it gives a
+     * name, else a name learned from the capture (DNS, LLMNR, mDNS, NetBIOS, DHCP,
+     * TLS SNI / HTTP Host). resolved_src/dst hold these when names are shown. */
+    gchar   *name_src;
+    gchar   *name_dst;
 } comm_pair_t;
 
 /* ── Expert info ─────────────────────────────────────────────────────────── */
@@ -221,11 +228,22 @@ typedef struct _pc_tcp_quality {
 void packet_analyzer_tcp_quality(const comm_pair_t *a, const comm_pair_t *b,
                                  pc_tcp_quality_t *out);
 
+/* Host names learned from the capture. Rank: a higher source replaces a lower one. */
+typedef enum { PC_NAME_HINT = 0, PC_NAME_NETBIOS = 1, PC_NAME_DHCP = 1, PC_NAME_MDNS = 2,
+               PC_NAME_LLMNR = 3, PC_NAME_DNS = 4 } pc_name_source_t;
+typedef struct { gchar *name; int source; } pc_host_name_t;
+const char *packet_analyzer_name_source_label(int source);
+
+/* Show host names (TRUE) or addresses (FALSE): sets every pair's resolved_src/dst. */
+struct _analysis_result;
+void packet_analyzer_set_show_names(struct _analysis_result *result, gboolean show_names);
+
 /* Per-port statistics: tracks packet count and which transport protocols use this port */
 typedef struct _port_stats {
     guint64 count;     /* Number of packets on this port */
     gboolean is_tcp;   /* TRUE if TCP packets seen on this port */
     gboolean is_udp;   /* TRUE if UDP packets seen on this port */
+    const gchar *app_proto; /* higher-level protocol detected on this port (interned, e.g. "TLS"), or NULL */
 } port_stats_t;
 
 /* Protocol statistics */
@@ -242,6 +260,7 @@ typedef struct _analysis_result {
     guint64 total_packets;
     guint64 total_bytes;
     AnalysisMode mode;     /* Analysis mode used to produce this result */
+    GHashTable *host_names; /* IP string -> pc_host_name_t*, names learned from the capture (may be NULL) */
     gchar *encap_name;     /* Non-NULL for WAN/non-Ethernet encaps (e.g. "Frame Relay", "PPP").
                             * MAC mode is automatically disabled for these capture types.
                             * Caller must NOT free this — freed by packet_analyzer_free_result(). */
@@ -255,6 +274,8 @@ typedef struct _tls_cert_info {
     gchar *not_after;         /* Validity end */
     gchar *serial_number;     /* Certificate serial number */
     GList *san_dns_names;     /* List of SAN DNS names (gchar*) */
+    gchar *key_algorithm;     /* Public key algorithm, e.g. "id-ecPublicKey", "rsaEncryption" */
+    gchar *key_curve;         /* EC named curve, e.g. "secp256r1" (NULL for RSA etc.) */
 } tls_cert_info_t;
 
 /* TLS connection information extracted from handshake packets */
@@ -266,11 +287,34 @@ typedef struct _tls_info {
     gchar *sig_algorithm;     /* Signature algorithm (e.g. "rsa_pss_rsae_sha256") */
     gchar *ja4;               /* JA4 client fingerprint (if available) */
     gchar *ja4s;              /* JA4S server fingerprint (FoxIO plugin) */
+    gchar *kex_group;         /* Key-exchange group chosen by the server, e.g. "secp256r1 (23)" / "x25519 (29)" */
+    gchar *kex_source;        /* Where kex_group came from: "TLS 1.3 key share" / "ServerKeyExchange" */
     GList *certificates;      /* List of tls_cert_info_t* */
     guint handshake_count;    /* Number of TLS handshake packets found */
     guint32 matched_packets;  /* Total packets matching the conversation filter */
     gboolean found;           /* TRUE if any TLS data was found */
 } tls_info_t;
+
+/* Elliptic-curve usage of one TLS session (derived from tls_info_t) */
+typedef struct _tls_ec_assessment {
+    gboolean kex_ec;          /* key exchange uses an elliptic curve (ECDHE / x25519 / hybrid) */
+    gboolean cert_ec;         /* a certificate in the chain has an EC public key */
+    gboolean sig_ec;          /* handshake signature is ECDSA / EdDSA */
+    gboolean any_ec;          /* kex_ec || cert_ec || sig_ec */
+    gboolean kex_p256;        /* key exchange group is P-256 (secp256r1, incl. hybrids) */
+    gboolean cert_p256;       /* a certificate key is P-256 */
+    gboolean sig_p256;        /* signature algorithm is ecdsa_secp256r1_* */
+    gboolean any_p256;        /* kex_p256 || cert_p256 || sig_p256 */
+} tls_ec_assessment_t;
+
+/* Legend category ("Web", "Names", "Remote", "Mail", "Voice", "Management") of a
+ * higher-level protocol such as "TLS" or "DNS"; NULL for transport/other protocols. */
+const gchar *packet_analyzer_app_category(const gchar *protocol);
+/* Protocol labels belonging to a legend category (free the array only, not the strings) */
+GPtrArray *packet_analyzer_app_category_protocols(const gchar *category);
+
+/* Classify the elliptic-curve usage of a TLS session (info may be NULL) */
+void packet_analyzer_tls_ec_assess(const tls_info_t *info, tls_ec_assessment_t *out);
 
 /* SMB/CIFS connection information extracted from SMB packets */
 typedef struct _smb_info {
@@ -1313,6 +1357,11 @@ typedef struct {
     guint8   dir;          /* 0 = client -> server, 1 = server -> client */
     guint8   flags;        /* TCP flags (low 8 bits) */
     guint8   retrans;      /* Wireshark flagged retransmission / spurious / fast */
+    guint8   zero_win;     /* Wireshark flagged zero window */
+    guint8   has_win;      /* win is valid */
+    guint8   has_bif;      /* bif is valid */
+    guint32  win;          /* advertised receive window in bytes (scaled when the scale is known) */
+    guint32  bif;          /* bytes in flight (unacknowledged data) after this segment */
     guint32  len;          /* TCP payload length */
     guint32  seq;
     guint32  payload_off;  /* offset into flow->payload, valid when payload_len > 0 */

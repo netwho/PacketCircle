@@ -26,7 +26,9 @@ Protocol info options are enabled/disabled based on the destination port of the 
 |---|---|
 | Session Overview | TLS version, cipher suite, ALPN, SNI (Server Name Indication) |
 | JA3 / JA4 | Client and server fingerprints for threat detection |
-| Certificate Chain | Subject, issuer, validity (not-before / not-after), Subject Alternative Names (SANs) |
+| Key Exchange | TLS 1.3 key share group or TLS 1.2 ServerKeyExchange curve |
+| Elliptic-Curve Cryptography | Per connection: key exchange, certificate key and signature flagged as EC, with **P-256** (secp256r1) highlighted. In TLS 1.3 the certificate and handshake signature are encrypted, so only the key-exchange group is visible unless the capture has decryption keys |
+| Certificate Chain | Subject, issuer, validity (not-before / not-after), public key (EC curve or RSA), Subject Alternative Names (SANs) |
 | Handshake Stats | Handshake count, session reuse, alert messages |
 | Traffic Summary | Matched packet count |
 

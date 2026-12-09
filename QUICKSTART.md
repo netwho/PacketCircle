@@ -8,11 +8,11 @@ Get up and running in under 5 minutes.
 
 ## Step 1 — Get the installer & install
 
-**No git?** Download the zip for your platform: **[⬇ macOS](https://github.com/netwho/PacketCircle/raw/main/downloads/PacketCircle-v0.6.3-macOS-universal.zip)** · **[⬇ Linux](https://github.com/netwho/PacketCircle/raw/main/downloads/PacketCircle-v0.6.3-Linux-x86_64.zip)** · **[⬇ Windows](https://github.com/netwho/PacketCircle/raw/main/downloads/PacketCircle-v0.6.3-Windows-x86_64.zip)** — unzip it and run the installer inside. No account needed.
+**No git?** Download the zip for your platform: **[⬇ macOS](https://github.com/netwho/PacketCircle/raw/main/downloads/PacketCircle-v0.6.4-macOS-universal.zip)** · **[⬇ Linux](https://github.com/netwho/PacketCircle/raw/main/downloads/PacketCircle-v0.6.4-Linux-x86_64.zip)** · **[⬇ Windows](https://github.com/netwho/PacketCircle/raw/main/downloads/PacketCircle-v0.6.4-Windows-x86_64.zip)** — unzip it and run the installer inside. No account needed.
 
 **git users:** `git clone https://github.com/netwho/PacketCircle.git`
 
-Then run the installer for your platform and follow the prompts. Always choose **v.0.6.3** (latest). v.0.4.7 is the last v0.4.x release.
+Then run the installer for your platform and follow the prompts. Always choose **v.0.6.4** (latest). v.0.4.7 is the last v0.4.x release.
 
 | Platform | From the `installer/` folder |
 |---|---|
@@ -53,7 +53,7 @@ Go to **Tools → PacketCircle**. The PacketCircle window opens alongside Wiresh
 |---|---|
 | **Hover** over a node | See IP, packet counts, destination ports, and service names |
 | **Click an arc** in the circle | Open the connection panel at the right edge: per-port breakdown, TCP Quality grade, Expert Info counts (✕ or Esc closes it) |
-| **Panel buttons** | **Filter** · **Follow TCP** · **TCP Details** · **TCP Stats** (RTT / throughput / sequence charts) · **Compare** with another conversation · the **protocol button** (e.g. HTTP, TLS, DNS) · **Score** |
+| **Panel buttons** | **Filter** · **Follow TCP** · **TCP Details** · **TCP Stats** (six charts with axes: ACK round trip, segment size, gaps, data transferred, receive window, bytes in flight) · **Compare** with another conversation · the **protocol button** (e.g. HTTP, TLS, DNS) · **Score** |
 | **Right-click** a port row in the panel | Apply display filter · Follow TCP stream · TCP Stats · Open protocol info dialog |
 | **Check/uncheck** pairs in the list | Select which pairs are shown on the circle |
 | **Select** rows in the list (Ctrl/Cmd/Shift-click) | Selected pairs turn orange on the circle |
@@ -83,7 +83,10 @@ Switch to **Graph** view for a topology-based perspective:
 - **Layout** — choose from 8 arrangements: Force-directed (organic clusters), Star (busiest host at centre), Circular, Grid, Cluster (by subnet), Concentric (most-connected inner), Hierarchical (External→Gateway→Server→Client), Radial
 - **Edge color** — switch to TCP Quality, Expert Info, Anomaly Score, Response Time, Throughput, TCP Window or High Risk to spot problems at a glance
 - **Node color** — Service/Port (what each host does), Role (internal/external), or Protocol
-- **Legend click** — click any legend row to highlight only connections carrying that service or protocol
+- **Legend** — lists the real protocols found in the capture (TLS, HTTP, SSH, DNS, SNMP, STP …); untick one to hide its connections
+- **Hosts: Name | Address** — show names learned from the capture (DNS, NetBIOS, DHCP, TLS server name …) or raw addresses
+- **TLS and elliptic curves**: for each connection the TLS info dialog flags key exchange, certificate key and signature that use elliptic curves, with P-256 highlighted. Tick **Cryptography (EC / P-256)** in the PDF dialog for one row per TLS session
+- **Process**: the conversation panel shows `Process: name (pid)` when the capture has process information. On macOS capture with `sudo /usr/sbin/tcpdump -i pktap,en1 -P -w capture.pcapng` (Wireshark's dumpcap/tshark drop it)
 - **Right-click the pair list** — Select All / Select None / Invert Selection / Select Search Results
 
 ---
@@ -95,7 +98,7 @@ Switch to **Graph** view for a topology-based perspective:
 - **Isolate a conversation**: Right-click the pair list → Select None, check the pair you want, click Filter — Wireshark zooms in on that conversation.
 - **Bidirectional filtering**: Click the ↔ arrow on a pair row to cycle to → (A→B only) or ← (B→A only) before applying the filter.
 - **Wi-Fi captures**: If your capture is from a wireless monitor interface, the circle color-codes connections by RSSI signal quality.
-- **PDF report**: Click **PDF** at any time and pick **Summary** (the circle plus an "At a glance" page), **Detailed** (capture facts, hosts, IP pairs, ports, protocols, TCP analysis and Expert findings, one section per page) or **Field guide** (Detailed plus "how to read" notes and a glossary). Switch sections on or off in the same dialog; set the cover fields in **Settings → Configure Reports…**.
+- **PDF report**: Click **PDF** at any time and pick **Summary** (the circle plus an "At a glance" page), **Detailed** (capture facts, hosts, IP pairs, ports, protocols, TCP analysis and Expert findings, one section per page) or **Field guide** (Detailed plus "how to read" notes and a glossary). Switch sections on or off in the same dialog (the optional **Cryptography (EC / P-256)** section is off by default); set the cover fields in **Settings → Configure Reports…**.
 - **Graph view**: Switch to Graph → Hierarchical to instantly see if any client is bypassing gateways. Use Anomaly Score edge coloring to find port scans and exfiltration at a glance, or TCP Quality to find struggling TCP connections.
 - **Why is it slow?**: Open a connection, click **Score** to see which penalties lowered its TCP Quality, then **Compare** it with a healthy conversation to the same server.
 - **Select pairs**: Right-click the pair list to Select All, Select None, or Invert Selection — then click Filter to apply a Wireshark display filter for exactly those conversations.

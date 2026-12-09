@@ -68,6 +68,99 @@
 static GHashTable *protocol_colors = NULL;
 
 /* Initialize protocol color mapping */
+
+/* ─────────────────────────────────────────────────────────────────────────────
+ * Application protocols recognised from the Wireshark protocol layers.
+ * One table drives detection (first match wins), colours and the legend
+ * categories, so they cannot drift apart.
+ * ───────────────────────────────────────────────────────────────────────────── */
+typedef struct {
+    const gchar *layer;     /* Wireshark protocol abbreviation (proto_is_frame_protocol) */
+    const gchar *name;      /* label shown in PacketCircle */
+    const gchar *category;  /* legend category */
+    guint32      color;
+} pc_app_proto_t;
+
+static const pc_app_proto_t pc_app_protos[] = {
+    /* Web */
+    { "tls",      "TLS",      "Web",       0x7FD1AE },
+    { "dtls",     "DTLS",     "Web",       0x9ADBC0 },
+    { "quic",     "QUIC",     "Web",       0x5FC4B0 },
+    { "http2",    "HTTP",     "Web",       0xFFCBA4 },
+    { "http",     "HTTP",     "Web",       0xFFCBA4 },
+    /* Remote access, files, directory */
+    { "ssh",      "SSH",      "Remote",    0xB5B9F0 },
+    { "smb2",     "SMB",      "Remote",    0xD4E79E },
+    { "smb",      "SMB",      "Remote",    0xD4E79E },
+    { "rdp",      "RDP",      "Remote",    0xA5C8E8 },
+    { "ftp",      "FTP",      "Remote",    0xC6E2A0 },
+    { "telnet",   "Telnet",   "Remote",    0xF4A9A8 },
+    { "kerberos", "Kerberos", "Remote",    0xF0C3A0 },
+    { "ldap",     "LDAP",     "Remote",    0xCDB8E6 },
+    { "mysql",    "SQL",      "Remote",    0xA9CCE3 },
+    { "pgsql",    "SQL",      "Remote",    0xA9CCE3 },
+    { "tds",      "SQL",      "Remote",    0xA9CCE3 },
+    /* Mail */
+    { "smtp",     "SMTP",     "Mail",      0xFFC8DD },
+    { "imap",     "IMAP",     "Mail",      0xFFAFCC },
+    { "pop",      "POP3",     "Mail",      0xFFD6E8 },
+    /* Voice */
+    { "sip",      "SIP",      "Voice",     0xF7C6E3 },
+    { "rtp",      "RTP",      "Voice",     0xF2A6C7 },
+    /* Names and discovery */
+    { "llmnr",    "LLMNR",    "Names",     0xB8E0F6 },
+    { "nbns",     "NBNS",     "Names",     0xC9E4A7 },
+    { "ssdp",     "SSDP",     "Names",     0xD9D4F2 },
+    { "dhcpv6",   "DHCPv6",   "Names",     0xF9E2AE },
+    /* Management */
+    { "snmp",     "SNMP",     "Management",0xFFF1B5 },
+    { "syslog",   "Syslog",   "Management",0xE8E2B8 },
+    { "ntp",      "NTP",      "Management",0xCFE8EF },
+    { "radius",   "RADIUS",   "Management",0xE6CCB2 },
+};
+#define PC_APP_PROTO_COUNT (sizeof(pc_app_protos) / sizeof(pc_app_protos[0]))
+
+/* Legend categories that also hold protocols which are detected elsewhere */
+static const struct { const gchar *name; const gchar *category; } pc_app_extra[] = {
+    { "DNS", "Names" }, { "MDNS", "Names" }, { "DHCP", "Names" },
+};
+
+const gchar *packet_analyzer_app_category(const gchar *protocol)
+{
+    if (!protocol) return NULL;
+    for (guint i = 0; i < PC_APP_PROTO_COUNT; i++)
+        if (g_strcmp0(pc_app_protos[i].name, protocol) == 0) return pc_app_protos[i].category;
+    for (guint i = 0; i < G_N_ELEMENTS(pc_app_extra); i++)
+        if (g_strcmp0(pc_app_extra[i].name, protocol) == 0) return pc_app_extra[i].category;
+    return NULL;
+}
+
+GPtrArray *packet_analyzer_app_category_protocols(const gchar *category)
+{
+    GPtrArray *a = g_ptr_array_new();
+    for (guint i = 0; i < PC_APP_PROTO_COUNT; i++) {
+        if (g_strcmp0(pc_app_protos[i].category, category) != 0) continue;
+        gboolean dup = FALSE;
+        for (guint j = 0; j < a->len; j++)
+            if (g_strcmp0(g_ptr_array_index(a, j), pc_app_protos[i].name) == 0) dup = TRUE;
+        if (!dup) g_ptr_array_add(a, (gpointer)pc_app_protos[i].name);
+    }
+    for (guint i = 0; i < G_N_ELEMENTS(pc_app_extra); i++)
+        if (g_strcmp0(pc_app_extra[i].category, category) == 0)
+            g_ptr_array_add(a, (gpointer)pc_app_extra[i].name);
+    return a;
+}
+
+/* Name of the first application protocol present in the packet's layers, or NULL */
+static const gchar *pc_detect_app_protocol(const packet_info *pinfo)
+{
+    if (!pinfo || !pinfo->layers) return NULL;
+    for (guint i = 0; i < PC_APP_PROTO_COUNT; i++)
+        if (proto_is_frame_protocol(pinfo->layers, pc_app_protos[i].layer))
+            return pc_app_protos[i].name;
+    return NULL;
+}
+
 static void init_protocol_colors(void)
 {
     if (protocol_colors != NULL)
@@ -116,6 +209,13 @@ static void init_protocol_colors(void)
     /* Layer 2 protocols */
     g_hash_table_insert(protocol_colors, g_strdup("Ethernet"), GUINT_TO_POINTER(0xC0C0C0)); /* Silver */
     
+    /* Application protocols (see pc_app_protos) */
+    for (guint i = 0; i < PC_APP_PROTO_COUNT; i++) {
+        if (!g_hash_table_contains(protocol_colors, pc_app_protos[i].name))
+            g_hash_table_insert(protocol_colors, g_strdup(pc_app_protos[i].name),
+                                GUINT_TO_POINTER(pc_app_protos[i].color));
+    }
+
     /* Fallback */
     g_hash_table_insert(protocol_colors, g_strdup("Unknown"), GUINT_TO_POINTER(0x808080)); /* Gray */
 }
@@ -137,6 +237,8 @@ static void free_comm_pair(gpointer data)
         g_free(pair->dst_addr);
         g_free(pair->resolved_src);
         g_free(pair->resolved_dst);
+        g_free(pair->name_src);
+        g_free(pair->name_dst);
         g_free(pair->src_mac);
         g_free(pair->dst_mac);
         g_free(pair->src_ip);
@@ -150,6 +252,8 @@ static void free_comm_pair(gpointer data)
         g_free(pair->wifi_ssid);
         if (pair->expert_types)
             g_hash_table_destroy(pair->expert_types);
+        if (pair->processes)
+            g_hash_table_destroy(pair->processes);
         g_free(pair);
     }
 }
@@ -273,6 +377,7 @@ typedef struct {
     AnalysisMode mode;          /* Current analysis mode */
     GHashTable *tcp_streams;    /* tcp.stream -> pc_tcp_stream_t*, for handshake RTT and
                                  * RST / FIN / duplicate classification (NULL in Wi-Fi mode) */
+    GHashTable *host_names;     /* IP string -> pc_host_name_t*, learned from the capture */
 } tap_data_t;
 
 /* ═══════════════════════════════════════════════════════════════════════
@@ -307,6 +412,16 @@ typedef struct {
     guint32  ip_id;       gboolean ip_id_found;       /* IPv4 ID of the TCP segment */
 
     guint32  win;         gboolean win_found;
+    guint32  win_calc;    gboolean win_calc_found;   /* tcp.window_size (scaled) */
+    /* Host-name harvesting (names == NULL: off) */
+    GHashTable *names;
+    int      dns_rank;                 /* rank of the DNS-family protocol being walked, -1 = none */
+    gchar    dns_owner[256];
+    gchar    nb_name[64];
+    gchar    dhcp_host[128], dhcp_your[48], dhcp_client[48], dhcp_req[48];
+    gchar    browser_name[64];
+    gchar    sni[256], http_host[256];
+    guint32  bif;         gboolean bif_found;        /* tcp.analysis.bytes_in_flight */
     guint32  flags;       gboolean flags_found;
     guint32  stream;      gboolean stream_found;
     guint32  seq;         gboolean seq_found;
@@ -318,6 +433,7 @@ typedef struct {
     gdouble  ack_rtt_ms;  gboolean ack_rtt_found;   /* tcp.analysis.ack_rtt */
     const guint8 *payload; guint32 payload_len;     /* tcp.payload (points into the tree; copy before reset) */
 
+    gchar    proc_name[64]; guint32 proc_pid; gboolean proc_pid_found;   /* frame.process.* / frame.darwin.process_info.* */
     comm_pair_t *pair;          /* where expert items are recorded                 */
     guint32  frame_num;
     gboolean frame_has_expert;  /* at least one note / warning / error            */
@@ -464,6 +580,184 @@ static void pc_read_expert_node(proto_node *expert_node, pc_pkt_ctx_t *ctx)
     pc_record_expert(ctx, field, msg, sev, group);
 }
 
+/* ── Host names learned from the capture (like PacketCircle Native) ───────── */
+static gchar* label_value(const gchar *label);
+
+static void pc_free_host_name(gpointer p)
+{
+    pc_host_name_t *n = (pc_host_name_t *)p;
+    if (n) { g_free(n->name); g_free(n); }
+}
+
+const char *packet_analyzer_name_source_label(int source)
+{
+    switch (source) {
+    case PC_NAME_DNS:     return "DNS";
+    case PC_NAME_LLMNR:   return "LLMNR";
+    case PC_NAME_MDNS:    return "mDNS";
+    case PC_NAME_NETBIOS: return "NetBIOS / DHCP";
+    default:              return "TLS SNI / HTTP Host";
+    }
+}
+
+/* Windows mDNS / LLMNR often announce a device GUID: not a host name. */
+static gboolean pc_is_opaque_id(const gchar *n)
+{
+    int hex = 0, other = 0;
+    for (const gchar *p = n; *p && *p != '.'; p++) {
+        if (g_ascii_isxdigit(*p)) hex++;
+        else if (*p != '-') other++;
+    }
+    return other == 0 && hex >= 16;
+}
+
+static void pc_record_host_name(GHashTable *names, const gchar *ip, const gchar *name, int source)
+{
+    if (!names || !ip || !*ip || !name || !*name) return;
+    if (strcmp(ip, "0.0.0.0") == 0 || strcmp(ip, "::") == 0 || strcmp(ip, "255.255.255.255") == 0) return;
+    gchar *n = g_strstrip(g_strdup(name));
+    gsize len = strlen(n);
+    while (len > 0 && n[len - 1] == '.') n[--len] = '\0';
+    if (len == 0 || len > 200 || n[0] == '_' || strstr(n, "._") || pc_is_opaque_id(n) ||
+        g_str_has_suffix(n, ".in-addr.arpa") || g_str_has_suffix(n, ".ip6.arpa") ||
+        g_hostname_is_ip_address(n)) {
+        g_free(n);
+        return;
+    }
+    pc_host_name_t *cur = (pc_host_name_t *)g_hash_table_lookup(names, ip);
+    if (cur) {
+        if (cur->source > source ||
+            (cur->source == source && g_utf8_strlen(cur->name, -1) >= g_utf8_strlen(n, -1))) {
+            g_free(n);
+            return;
+        }
+        g_free(cur->name);
+        cur->name = n;
+        cur->source = source;
+        return;
+    }
+    cur = g_new0(pc_host_name_t, 1);
+    cur->name = n;
+    cur->source = source;
+    g_hash_table_insert(names, g_strdup(ip), cur);
+}
+
+/* "4.3.2.1.in-addr.arpa" -> "1.2.3.4" */
+static gboolean pc_ip_from_reverse(const gchar *owner, gchar *out, gsize outlen)
+{
+    if (!g_str_has_suffix(owner, ".in-addr.arpa")) return FALSE;
+    gchar **parts = g_strsplit(owner, ".", 0);
+    guint n = g_strv_length(parts);
+    gboolean ok = n == 6;
+    if (ok) g_snprintf(out, outlen, "%s.%s.%s.%s", parts[3], parts[2], parts[1], parts[0]);
+    g_strfreev(parts);
+    return ok;
+}
+
+static void pc_harvest_label(field_info *fi, gchar *out, gsize outlen)
+{
+    gchar label[ITEM_LABEL_LENGTH] = "";
+    fill_label_compat(fi, label);
+    gchar *v = label_value(label);
+    g_strlcpy(out, v ? v : "", outlen);
+    g_free(v);
+}
+
+/* One field of the packet tree: collect what names an address. */
+static void pc_harvest_field(const gchar *ab, field_info *fi, pc_pkt_ctx_t *ctx)
+{
+    gchar v[256];
+    switch (ab[0]) {
+    case 'd':
+        if (strcmp(ab, "dns") == 0) {                 /* DNS proper (mDNS / LLMNR set below) */
+            if (ctx->dns_rank < 0) ctx->dns_rank = PC_NAME_DNS;
+            return;
+        }
+        if (ctx->dns_rank < 0 || strncmp(ab, "dns.", 4) != 0) {
+            if (strcmp(ab, "dhcp.option.hostname") == 0 || strcmp(ab, "bootp.option.hostname") == 0)
+                pc_harvest_label(fi, ctx->dhcp_host, sizeof ctx->dhcp_host);
+            else if (strcmp(ab, "dhcp.ip.your") == 0 || strcmp(ab, "bootp.ip.your") == 0)
+                pc_harvest_label(fi, ctx->dhcp_your, sizeof ctx->dhcp_your);
+            else if (strcmp(ab, "dhcp.ip.client") == 0 || strcmp(ab, "bootp.ip.client") == 0)
+                pc_harvest_label(fi, ctx->dhcp_client, sizeof ctx->dhcp_client);
+            else if (strcmp(ab, "dhcp.option.requested_ip_address") == 0 ||
+                     strcmp(ab, "bootp.option.requested_ip_address") == 0)
+                pc_harvest_label(fi, ctx->dhcp_req, sizeof ctx->dhcp_req);
+            return;
+        }
+        if (strcmp(ab, "dns.resp.name") == 0) {
+            pc_harvest_label(fi, ctx->dns_owner, sizeof ctx->dns_owner);
+        } else if (strcmp(ab, "dns.a") == 0 || strcmp(ab, "dns.aaaa") == 0) {
+            if (ctx->dns_owner[0]) {
+                pc_harvest_label(fi, v, sizeof v);
+                pc_record_host_name(ctx->names, v, ctx->dns_owner, ctx->dns_rank);
+            }
+        } else if (strcmp(ab, "dns.ptr.domain_name") == 0) {
+            gchar ip[64];
+            if (ctx->dns_owner[0] && pc_ip_from_reverse(ctx->dns_owner, ip, sizeof ip)) {
+                pc_harvest_label(fi, v, sizeof v);
+                pc_record_host_name(ctx->names, ip, v, ctx->dns_rank);
+            }
+        }
+        return;
+    case 'm':
+        if (strcmp(ab, "mdns") == 0) ctx->dns_rank = PC_NAME_MDNS;
+        return;
+    case 'l':
+        if (strcmp(ab, "llmnr") == 0) ctx->dns_rank = PC_NAME_LLMNR;
+        return;
+    case 'n':
+        if (strcmp(ab, "nbns.name") == 0) {
+            pc_harvest_label(fi, ctx->nb_name, sizeof ctx->nb_name);
+        } else if ((strcmp(ab, "nbns.addr") == 0 || strcmp(ab, "nbns.nb_addr") == 0) && ctx->nb_name[0]) {
+            /* "HOST<20>" or "HOST<00>" are machine names; group / domain suffixes are not */
+            gchar nm[64];
+            g_strlcpy(nm, ctx->nb_name, sizeof nm);
+            gchar *lt = strchr(nm, '<');
+            gboolean machine = !lt || g_ascii_strncasecmp(lt, "<00>", 4) == 0 || g_ascii_strncasecmp(lt, "<20>", 4) == 0;
+            if (lt) *lt = '\0';
+            g_strstrip(nm);
+            if (machine && nm[0] && strcmp(nm, "*") != 0 && !strstr(nm, "MSBROWSE")) {
+                pc_harvest_label(fi, v, sizeof v);
+                pc_record_host_name(ctx->names, v, nm, PC_NAME_NETBIOS);
+            }
+        }
+        return;
+    case 'b':
+        if (strcmp(ab, "browser.server") == 0)
+            pc_harvest_label(fi, ctx->browser_name, sizeof ctx->browser_name);
+        return;
+    case 't':
+        if (!ctx->sni[0] && strcmp(ab, "tls.handshake.extensions_server_name") == 0)
+            pc_harvest_label(fi, ctx->sni, sizeof ctx->sni);
+        return;
+    case 'h':
+        if (!ctx->http_host[0] && strcmp(ab, "http.host") == 0) {
+            pc_harvest_label(fi, ctx->http_host, sizeof ctx->http_host);
+            gchar *colon = strrchr(ctx->http_host, ':');
+            if (colon && !strchr(ctx->http_host, ']') && strchr(ctx->http_host, ':') == colon) *colon = '\0';
+        }
+        return;
+    default:
+        return;
+    }
+}
+
+/* After the tree walk: names that need the packet's own addresses. */
+static void pc_harvest_finish(pc_pkt_ctx_t *ctx, const gchar *net_src, const gchar *net_dst)
+{
+    if (!ctx->names) return;
+    if (ctx->dhcp_host[0]) {
+        const gchar *ip = (ctx->dhcp_your[0] && strcmp(ctx->dhcp_your, "0.0.0.0") != 0) ? ctx->dhcp_your
+                        : (ctx->dhcp_client[0] && strcmp(ctx->dhcp_client, "0.0.0.0") != 0) ? ctx->dhcp_client
+                        : ctx->dhcp_req;
+        pc_record_host_name(ctx->names, ip, ctx->dhcp_host, PC_NAME_DHCP);
+    }
+    if (ctx->browser_name[0] && net_src) pc_record_host_name(ctx->names, net_src, ctx->browser_name, PC_NAME_NETBIOS);
+    if (ctx->sni[0] && net_dst)       pc_record_host_name(ctx->names, net_dst, ctx->sni, PC_NAME_HINT);
+    if (ctx->http_host[0] && net_dst) pc_record_host_name(ctx->names, net_dst, ctx->http_host, PC_NAME_HINT);
+}
+
 static void pc_note_analysis_flag(const gchar *ab, pc_pkt_ctx_t *ctx)
 {
     if (strncmp(ab, "tcp.analysis.", 13) != 0) return;
@@ -499,6 +793,18 @@ static void pc_walk_packet_tree(proto_node *node, pc_pkt_ctx_t *ctx, int depth)
                     pc_note_analysis_flag(c->finfo->hfinfo->abbrev, ctx);
             return;
         }
+        if (ab[0] == 'f' && strncmp(ab, "frame.", 6) == 0 && !ctx->proc_name[0]) {
+            /* Process of the capturing host (pcapng process options, macOS / Windows) */
+            if (strcmp(ab, "frame.process.name") == 0 || strcmp(ab, "frame.darwin.process_info.pname") == 0)
+                pc_harvest_label(fi, ctx->proc_name, sizeof ctx->proc_name);
+        }
+        if (ab[0] == 'f' && !ctx->proc_pid_found &&
+            (strcmp(ab, "frame.process.pid") == 0 || strcmp(ab, "frame.darwin.process_info.pid") == 0)) {
+            ctx->proc_pid = fvalue_get_uinteger(PC_FI_VALUE(fi));
+            ctx->proc_pid_found = TRUE;
+        }
+        if (ctx->names && !ctx->in_icmp)
+            pc_harvest_field(ab, fi, ctx);
         if (strcmp(ab, "icmp") == 0 || strcmp(ab, "icmpv6") == 0) {
             if (!ctx->in_icmp) { ctx->in_icmp = TRUE; entered_icmp = TRUE; }
         } else if (!ctx->in_icmp) {
@@ -515,10 +821,17 @@ static void pc_walk_packet_tree(proto_node *node, pc_pkt_ctx_t *ctx, int depth)
                     ctx->ip_id_found = ctx->last_ip_id_found;
                 } else if (ab[3] == '.') {
                     const gchar *f = ab + 4;
+                    if (!ctx->win_calc_found && strcmp(f, "window_size") == 0) {
+                        ctx->win_calc = fvalue_get_uinteger(PC_FI_VALUE(fi));
+                        ctx->win_calc_found = TRUE;
+                    }
                     if (!ctx->win_found &&
                         (strcmp(f, "window_size_value") == 0 || strcmp(f, "window_size") == 0)) {
                         ctx->win = fvalue_get_uinteger(PC_FI_VALUE(fi));
                         ctx->win_found = TRUE;
+                    } else if (!ctx->bif_found && strcmp(f, "analysis.bytes_in_flight") == 0) {
+                        ctx->bif = fvalue_get_uinteger(PC_FI_VALUE(fi));
+                        ctx->bif_found = TRUE;
                     } else if (!ctx->flags_found && strcmp(f, "flags") == 0) {
                         ctx->flags = fvalue_get_uinteger(PC_FI_VALUE(fi));
                         ctx->flags_found = TRUE;
@@ -887,6 +1200,11 @@ static tap_packet_status circle_vis_tap_packet_cb(void *tapdata, packet_info *pi
         else if (proto_is_frame_protocol(pinfo->layers, "esp"))    protocol_name = g_strdup("ESP");
         else if (proto_is_frame_protocol(pinfo->layers, "ah"))     protocol_name = g_strdup("AH");
         else if (proto_is_frame_protocol(pinfo->layers, "isakmp")) protocol_name = g_strdup("IKE");
+        else {
+            /* Higher-level protocols (TLS, HTTP, SSH, SMB ...) */
+            const gchar *app = pc_detect_app_protocol(pinfo);
+            if (app) protocol_name = g_strdup(app);
+        }
     }
 
     /* PRIORITY 1.5: Check for routing protocols by port (when current_proto is missing) */
@@ -1110,9 +1428,26 @@ static tap_packet_status circle_vis_tap_packet_cb(void *tapdata, packet_info *pi
         memset(&pctx, 0, sizeof pctx);
         pctx.pair      = pair;
         pctx.frame_num = pinfo->num;
+        pctx.names     = tap_data->host_names;
+        pctx.dns_rank  = -1;
         pc_walk_packet_tree((proto_node *)edt->tree, &pctx, 0);
         if (pctx.frame_has_expert)
             pair->expert_frames++;
+        if (pctx.proc_name[0]) {
+            if (!pair->processes)
+                pair->processes = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+            gchar *pk = g_strdup_printf("%s\t%u", pctx.proc_name, pctx.proc_pid_found ? pctx.proc_pid : 0);
+            gpointer old = g_hash_table_lookup(pair->processes, pk);
+            g_hash_table_insert(pair->processes, pk, GUINT_TO_POINTER(GPOINTER_TO_UINT(old) + 1));
+        }
+        if (pctx.names) {
+            gchar nsrc[MAX_ADDR_STR_LEN] = "", ndst[MAX_ADDR_STR_LEN] = "";
+            if (pinfo->net_src.type == AT_IPv4 || pinfo->net_src.type == AT_IPv6) {
+                address_to_str_buf(&pinfo->net_src, nsrc, sizeof nsrc);
+                address_to_str_buf(&pinfo->net_dst, ndst, sizeof ndst);
+            }
+            pc_harvest_finish(&pctx, nsrc[0] ? nsrc : NULL, ndst[0] ? ndst : NULL);
+        }
 
         /* TCP window extraction — any TCP packet (raw or app-layer).
          * pinfo->ptype == PT_TCP catches HTTP/TLS/SSH/etc. layered over TCP. */
@@ -1163,6 +1498,9 @@ static tap_packet_status circle_vis_tap_packet_cb(void *tapdata, packet_info *pi
         /* Record which transport protocol(s) use this specific port */
         if (pinfo->ptype == PT_TCP) ps->is_tcp = TRUE;
         if (pinfo->ptype == PT_UDP) ps->is_udp = TRUE;
+        /* Higher-level protocol seen on this port (TLS on 8443, SSH on 2222 ...) */
+        if (!ps->app_proto && packet_analyzer_app_category(protocol_name))
+            ps->app_proto = g_intern_string(protocol_name);
     }
 
     /* Populate MAC/IP mappings when available */
@@ -1823,6 +2161,9 @@ static void circle_vis_tap_reset_cb(void *tapdata)
     if (tap_data->tcp_streams) {
         g_hash_table_remove_all(tap_data->tcp_streams);
     }
+    if (tap_data->host_names) {
+        g_hash_table_remove_all(tap_data->host_names);
+    }
 }
 
 /* Finish callback - called after all packets are processed */
@@ -1924,6 +2265,8 @@ analysis_result_t* packet_analyzer_analyze(capture_file *cf, gboolean use_mac)
         g_hash_table_destroy(s_tap_data->protocols_table);
         if (s_tap_data->tcp_streams)
             g_hash_table_destroy(s_tap_data->tcp_streams);
+        if (s_tap_data->host_names)
+            g_hash_table_destroy(s_tap_data->host_names);
         g_free(s_tap_data);
         s_tap_data = NULL;
     }
@@ -1954,6 +2297,8 @@ analysis_result_t* packet_analyzer_analyze(capture_file *cf, gboolean use_mac)
     s_tap_data->mode = mode;
     s_tap_data->tcp_streams = is_wifi ? NULL
         : g_hash_table_new_full(g_direct_hash, g_direct_equal, NULL, pc_tcp_stream_free);
+    s_tap_data->host_names = is_wifi ? NULL
+        : g_hash_table_new_full(g_str_hash, g_str_equal, g_free, pc_free_host_name);
 
     /* Register tap listener for "frame" tap (all packets).
      * Wi-Fi mode needs a proto tree to walk for BSSID/RSSI/etc. */
@@ -1973,6 +2318,8 @@ analysis_result_t* packet_analyzer_analyze(capture_file *cf, gboolean use_mac)
         g_hash_table_destroy(s_tap_data->protocols_table);
         if (s_tap_data->tcp_streams)
             g_hash_table_destroy(s_tap_data->tcp_streams);
+        if (s_tap_data->host_names)
+            g_hash_table_destroy(s_tap_data->host_names);
         g_free(s_tap_data);
         s_tap_data = NULL;
         /* Return empty result on error */
@@ -2194,8 +2541,44 @@ cleanup_analysis:
     /* Note: pairs have been removed from pairs_table and transferred to result->pairs */
     /* The tap listener will remain registered until next analyze call */
 
+    /* Host names: Wireshark's own name when it resolved one, else one learned from the capture */
+    result->host_names = s_tap_data->host_names;
+    s_tap_data->host_names = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, pc_free_host_name);
+    for (GList *it = result->pairs; it; it = it->next) {
+        comm_pair_t *p = (comm_pair_t *)it->data;
+        for (int side = 0; side < 2; side++) {
+            const gchar *raw = side ? p->dst_addr : p->src_addr;
+            const gchar *ws  = side ? p->resolved_dst : p->resolved_src;
+            const gchar *ip  = (mode == ANALYSIS_MODE_L3_IP) ? raw : NULL;
+            const gchar *nm  = NULL;
+            if (ws && raw && strcmp(ws, raw) != 0) nm = ws;
+            else if (ip && result->host_names) {
+                pc_host_name_t *hn = (pc_host_name_t *)g_hash_table_lookup(result->host_names, ip);
+                if (hn) nm = hn->name;
+            }
+            gchar *dup = nm ? g_strdup(nm) : NULL;
+            if (side) { g_free(p->name_dst); p->name_dst = dup; }
+            else      { g_free(p->name_src); p->name_src = dup; }
+        }
+    }
+    ws_log(WS_LOG_DOMAIN, LOG_LEVEL_INFO, "Host names learned from the capture: %u",
+           result->host_names ? g_hash_table_size(result->host_names) : 0);
+    packet_analyzer_set_show_names(result, TRUE);
+
     pc_frame_registry_build(result);
     return result;
+}
+
+void packet_analyzer_set_show_names(analysis_result_t *result, gboolean show_names)
+{
+    if (!result) return;
+    for (GList *it = result->pairs; it; it = it->next) {
+        comm_pair_t *p = (comm_pair_t *)it->data;
+        g_free(p->resolved_src);
+        g_free(p->resolved_dst);
+        p->resolved_src = (show_names && p->name_src) ? g_strdup(p->name_src) : NULL;
+        p->resolved_dst = (show_names && p->name_dst) ? g_strdup(p->name_dst) : NULL;
+    }
 }
 
 void packet_analyzer_free_result(analysis_result_t *result)
@@ -2212,6 +2595,10 @@ void packet_analyzer_free_result(analysis_result_t *result)
 
     /* Free protocols hash table if it exists */
     /* g_hash_table_destroy will automatically call free_protocol_stats for each value */
+    if (result->host_names) {
+        g_hash_table_destroy(result->host_names);
+        result->host_names = NULL;
+    }
     if (result->protocols) {
         g_hash_table_destroy(result->protocols);
         result->protocols = NULL;
@@ -2300,6 +2687,8 @@ static void free_tls_cert_info(gpointer data)
     g_free(cert->serial_number);
     if (cert->san_dns_names)
         g_list_free_full(cert->san_dns_names, g_free);
+    g_free(cert->key_algorithm);
+    g_free(cert->key_curve);
     g_free(cert);
 }
 
@@ -2313,6 +2702,8 @@ void packet_analyzer_free_tls_info(tls_info_t *info)
     g_free(info->sig_algorithm);
     g_free(info->ja4);
     g_free(info->ja4s);
+    g_free(info->kex_group);
+    g_free(info->kex_source);
     if (info->certificates)
         g_list_free_full(info->certificates, free_tls_cert_info);
     g_free(info);
@@ -2326,6 +2717,9 @@ typedef struct {
     gboolean        in_issuer;
     gboolean        in_validity;
     gboolean        in_san;
+    gboolean        in_spki;     /* inside subjectPublicKeyInfo */
+    int             cur_hs_type; /* handshake type of the message being walked (0 = none) */
+    int             ver_rank;    /* strength of the source of info->version (see walk_tls_proto_tree) */
     int             cert_index;  /* how many certificates we've seen */
 } tls_walk_ctx_t;
 
@@ -2370,22 +2764,33 @@ static void walk_tls_proto_tree(proto_node *node, tls_walk_ctx_t *ctx, int depth
          * This field also appears (multiple times) in the Client Hello, but the
          * Server Hello entry comes last, so always overwriting gives us the
          * negotiated version. */
-        if (g_strcmp0(abbrev, "tls.handshake.extensions.supported_version") == 0) {
+        if (g_strcmp0(abbrev, "tls.handshake.extensions.supported_version") == 0 &&
+            ctx->cur_hs_type == 2) {
             fill_label_compat(fi, label);
-            g_free(ctx->info->version);   /* may replace an earlier value */
+            g_free(ctx->info->version);
             ctx->info->version = label_value(label);
+            ctx->ver_rank = 4;
         }
 
-        /* ---- TLS Handshake Version ---- */
-        if (g_strcmp0(abbrev, "tls.handshake.version") == 0 && !ctx->info->version) {
-            fill_label_compat(fi, label);
-            ctx->info->version = label_value(label);
+        /* ---- TLS Handshake Version ----
+         * ServerHello (authoritative for TLS 1.2 and below) beats ClientHello, which beats
+         * the record-layer version (often a legacy 1.0 in the ClientHello). */
+        if (g_strcmp0(abbrev, "tls.handshake.version") == 0) {
+            int rank = ctx->cur_hs_type == 2 ? 3 : (ctx->cur_hs_type == 1 ? 2 : 0);
+            if (rank > ctx->ver_rank) {
+                fill_label_compat(fi, label);
+                g_free(ctx->info->version);
+                ctx->info->version = label_value(label);
+                ctx->ver_rank = rank;
+            }
         }
 
-        /* ---- TLS Record Version (fallback when handshake version is missing) ---- */
-        if (g_strcmp0(abbrev, "tls.record.version") == 0 && !ctx->info->version) {
+        /* ---- TLS Record Version (last resort) ---- */
+        if (g_strcmp0(abbrev, "tls.record.version") == 0 && ctx->ver_rank < 1) {
             fill_label_compat(fi, label);
+            g_free(ctx->info->version);
             ctx->info->version = label_value(label);
+            ctx->ver_rank = 1;
         }
 
         /* ---- TLS Cipher Suite (Server Hello) ---- */
@@ -2410,7 +2815,8 @@ static void walk_tls_proto_tree(proto_node *node, tls_walk_ctx_t *ctx, int depth
         /* ---- Signature Algorithm ----
          * Always overwrite: in TLS 1.2 the last occurrence is from
          * ServerKeyExchange (the server's actual choice). */
-        if (g_strcmp0(abbrev, "tls.handshake.sig_hash_alg") == 0) {
+        if (g_strcmp0(abbrev, "tls.handshake.sig_hash_alg") == 0 &&
+            (ctx->cur_hs_type == 12 || ctx->cur_hs_type == 15)) {   /* ServerKeyExchange / CertificateVerify, not the ClientHello list */
             fill_label_compat(fi, label);
             g_free(ctx->info->sig_algorithm);
             ctx->info->sig_algorithm = label_value(label);
@@ -2431,11 +2837,69 @@ static void walk_tls_proto_tree(proto_node *node, tls_walk_ctx_t *ctx, int depth
         /* ---- Handshake type counter ---- */
         if (g_strcmp0(abbrev, "tls.handshake.type") == 0) {
             ctx->info->handshake_count++;
+            /* Remember which message follows ("Server Hello (2)" -> 2) */
+            fill_label_compat(fi, label);
+            const gchar *lp = strrchr(label, '(');
+            ctx->cur_hs_type = lp ? atoi(lp + 1) : 0;
+        }
+
+        /* ---- Key exchange group chosen by the server ----
+         * TLS 1.3: the key_share group inside the ServerHello (type 2).
+         * TLS 1.2: the named curve of the ServerKeyExchange (type 12). */
+        if (g_strcmp0(abbrev, "tls.handshake.extensions_key_share_group") == 0 &&
+            ctx->cur_hs_type == 2) {
+            fill_label_compat(fi, label);
+            g_free(ctx->info->kex_group);
+            g_free(ctx->info->kex_source);
+            ctx->info->kex_group  = label_value(label);
+            ctx->info->kex_source = g_strdup("TLS 1.3 key share");
+        }
+        if (g_strcmp0(abbrev, "tls.handshake.server_named_curve") == 0) {
+            fill_label_compat(fi, label);
+            g_free(ctx->info->kex_group);
+            g_free(ctx->info->kex_source);
+            ctx->info->kex_group  = label_value(label);
+            ctx->info->kex_source = g_strdup("ServerKeyExchange");
+        }
+
+        /* ---- Certificate public key (subjectPublicKeyInfo) ---- */
+        if (g_strcmp0(abbrev, "x509af.subjectPublicKeyInfo_element") == 0)
+            ctx->in_spki = TRUE;
+        if (ctx->in_spki && ctx->cur_cert) {
+            if (g_strcmp0(abbrev, "x509af.algorithm.id") == 0 && !ctx->cur_cert->key_algorithm) {
+                fill_label_compat(fi, label);
+                gchar *v = label_value(label);               /* "1.2.840.10045.2.1 (id-ecPublicKey)" */
+                const gchar *par = strchr(v, '(');
+                if (par) {
+                    gchar *n = g_strdup(par + 1);
+                    gchar *e = strrchr(n, ')');
+                    if (e) *e = '\0';
+                    ctx->cur_cert->key_algorithm = n;
+                    g_free(v);
+                } else {
+                    ctx->cur_cert->key_algorithm = v;
+                }
+            }
+            if (g_strcmp0(abbrev, "pkixalgs.namedCurve") == 0 && !ctx->cur_cert->key_curve) {
+                fill_label_compat(fi, label);
+                gchar *v = label_value(label);               /* "1.2.840.10045.3.1.7 (secp256r1)" */
+                const gchar *par = strchr(v, '(');
+                if (par) {
+                    gchar *n = g_strdup(par + 1);
+                    gchar *e = strrchr(n, ')');
+                    if (e) *e = '\0';
+                    ctx->cur_cert->key_curve = n;
+                    g_free(v);
+                } else {
+                    ctx->cur_cert->key_curve = v;
+                }
+            }
         }
 
         /* ---- Certificate boundary ----
          * Each "signedCertificate" node marks a new X.509 cert in the chain. */
-        if (g_strcmp0(abbrev, "x509af.signedCertificate") == 0) {
+        if (g_strcmp0(abbrev, "x509af.signedCertificate") == 0 ||
+            g_strcmp0(abbrev, "x509af.signedCertificate_element") == 0) {
             tls_cert_info_t *cert = g_new0(tls_cert_info_t, 1);
             ctx->info->certificates = g_list_append(ctx->info->certificates, cert);
             ctx->cur_cert = cert;
@@ -2540,11 +3004,63 @@ static void walk_tls_proto_tree(proto_node *node, tls_walk_ctx_t *ctx, int depth
     /* Reset context flags when leaving tracked subtrees */
     if (fi && fi->hfinfo) {
         const gchar *name = fi->hfinfo->name ? fi->hfinfo->name : "";
+        if (g_strcmp0(fi->hfinfo->abbrev, "x509af.subjectPublicKeyInfo_element") == 0)
+            ctx->in_spki = FALSE;
         if (g_strcmp0(name, "validity") == 0 || g_strcmp0(fi->hfinfo->abbrev, "x509af.validity") == 0)
             ctx->in_validity = FALSE;
         if (strstr(fi->hfinfo->abbrev, "subjectAltName") || strstr(name, "SubjectAltName"))
             ctx->in_san = FALSE;
     }
+}
+
+/* ---- Elliptic-curve classification ---- */
+static gboolean pc_name_is_p256(const gchar *s)
+{
+    gchar *l = s ? g_ascii_strdown(s, -1) : NULL;
+    gboolean r = l && (strstr(l, "secp256r1") || strstr(l, "prime256v1") ||
+                       strstr(l, "p-256") || strstr(l, "p256"));
+    g_free(l);
+    return r;
+}
+
+static gboolean pc_name_is_ec(const gchar *s)
+{
+    gchar *l = s ? g_ascii_strdown(s, -1) : NULL;
+    gboolean r = l && (strstr(l, "secp") || strstr(l, "x25519") || strstr(l, "x448") ||
+                       strstr(l, "brainpool") || strstr(l, "prime256") || strstr(l, "ecdsa") ||
+                       strstr(l, "ed25519") || strstr(l, "ed448") || strstr(l, "ecdh") ||
+                       strstr(l, "ecpublickey") || strstr(l, "ec-public"));
+    g_free(l);
+    return r;
+}
+
+void packet_analyzer_tls_ec_assess(const tls_info_t *info, tls_ec_assessment_t *out)
+{
+    memset(out, 0, sizeof(*out));
+    if (!info) return;
+
+    out->kex_ec   = pc_name_is_ec(info->kex_group);
+    out->kex_p256 = pc_name_is_p256(info->kex_group);
+    /* TLS 1.2 ECDHE suites without a decoded curve are still elliptic-curve exchanges */
+    if (!out->kex_ec && info->cipher_suite) {
+        gchar *l = g_ascii_strdown(info->cipher_suite, -1);
+        if (strstr(l, "ecdhe") || strstr(l, "ecdh_"))
+            out->kex_ec = TRUE;
+        g_free(l);
+    }
+    out->sig_ec   = pc_name_is_ec(info->sig_algorithm);
+    /* In TLS 1.3 an ecdsa_secp256r1_* scheme fixes the curve; in TLS 1.2 it only means
+     * "ECDSA with SHA-256" and says nothing about the key's curve (use the certificate). */
+    out->sig_p256 = pc_name_is_p256(info->sig_algorithm) &&
+                    info->version && strstr(info->version, "1.3") != NULL;
+    for (GList *l = info->certificates; l; l = l->next) {
+        const tls_cert_info_t *c = (const tls_cert_info_t *)l->data;
+        if (!c) continue;
+        if (pc_name_is_ec(c->key_algorithm) || c->key_curve) out->cert_ec = TRUE;
+        if (pc_name_is_p256(c->key_curve))                    out->cert_p256 = TRUE;
+    }
+    out->any_ec   = out->kex_ec || out->cert_ec || out->sig_ec;
+    out->any_p256 = out->kex_p256 || out->cert_p256 || out->sig_p256;
 }
 
 tls_info_t* packet_analyzer_extract_tls_info(capture_file *cf,
@@ -9845,6 +10361,11 @@ GPtrArray *packet_analyzer_extract_tcp_flows(capture_file *cf, const gchar *addr
                             sg.len     = pctx.len;
                             sg.seq     = pctx.seq_found ? pctx.seq : 0;
                             sg.retrans = (pctx.a_retrans || pctx.a_fast || pctx.a_spurious) ? 1 : 0;
+                            sg.zero_win = pctx.a_zero_window ? 1 : 0;
+                            sg.win     = pctx.win_calc_found ? pctx.win_calc : (pctx.win_found ? pctx.win : 0);
+                            sg.has_win = (pctx.win_calc_found || pctx.win_found) ? 1 : 0;
+                            sg.bif     = pctx.bif_found ? pctx.bif : 0;
+                            sg.has_bif = pctx.bif_found ? 1 : 0;
                             fl->bytes[sg.dir] += pctx.len;
                             if (sg.retrans) fl->retrans++;
                             if (want_payload && pctx.payload && pctx.payload_len > 0 && !sg.retrans &&
