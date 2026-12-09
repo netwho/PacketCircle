@@ -1245,15 +1245,17 @@ void Renderer::expert()
 void Renderer::crypto()
 {
     const QList<PcCryptoRow> &rows = o.crypto;
-    int ec = 0, p256 = 0;
+    int ec = 0, p256 = 0, rsa = 0, rsaWeak = 0;
     for (const PcCryptoRow &r : rows) {
+        if (r.rsaBits) { rsa++; if (r.rsaBits < 2048) rsaWeak++; }
         if (r.kexEC || r.certEC || r.sigEC) ec++;
         if (r.kexP256 || r.certP256 || r.sigP256) p256++;
     }
     cards({{"TLS sessions", grouped(rows.size())},
            {"Using elliptic curves", grouped(ec)},
            {"Using P-256", grouped(p256)},
-           {"Without EC", grouped(rows.size() - ec)}}, 4);
+           {"Without EC", grouped(rows.size() - ec)},
+           {"RSA certificate keys", rsa ? QString("%1 (%2 below 2048 bits)").arg(grouped(rsa)).arg(rsaWeak) : QStringLiteral("0")}}, 3);
     if (rows.isEmpty()) {
         para(QString("No TLS handshakes were found in the %1 connections examined. Encrypted sessions that start before the capture, "
                      "or ports Wireshark does not decode as TLS, are not visible here.").arg(o.cryptoScanned), 9.5, MUTED);
@@ -1275,14 +1277,14 @@ void Renderer::crypto()
         const QString kex = r.kex.isEmpty() ? QStringLiteral("-") : bare(r.kex);
         const QString sig = r.sig.isEmpty() ? QStringLiteral("-") : bare(r.sig);
         t.append({c(conv), c(ver), Cell{kex, r.kexP256 ? RED : INK, QColor()},
-                  Cell{cert, r.certP256 ? RED : INK, QColor()},
+                  Cell{cert, r.certP256 ? RED : (r.rsaBits && r.rsaBits < 2048 ? AMBER : INK), QColor()},
                   Cell{sig, r.sigP256 ? RED : INK, QColor()}, dot(flag, fc)});
     }
     h2("Sessions");
     table({{"Conversation", 140, false}, {"TLS", 36, false}, {"Key exchange", 66, false},
            {"Certificate key", 76, false}, {"Signature", 116, false}, {"Flag", 52, false}}, t);
     para("Red marks P-256 (secp256r1 / prime256v1), including hybrid groups that contain it. Amber marks other elliptic curves "
-         "(x25519, P-384, ECDSA ...). In TLS 1.3 the certificate and the handshake signature are encrypted: only the key-exchange group is visible there, unless the capture has decryption keys.",
+         "(x25519, P-384, ECDSA ...). The certificate column also gives the size of RSA keys; amber means below 2048 bits. In TLS 1.3 the certificate and the handshake signature are encrypted: only the key-exchange group is visible there, unless the capture has decryption keys.",
          8.8, MUTED);
 }
 

@@ -34,7 +34,7 @@ $ErrorActionPreference = "Stop"
 
 $ScriptDir     = Split-Path -Parent $MyInvocation.MyCommand.Path
 $PluginName    = "packetcircle.dll"
-$LatestVersion = "0.6.4"
+$LatestVersion = "0.6.5"
 $LegacyVersion = "0.4.7"
 $PrefsDir      = Join-Path $env:USERPROFILE ".PacketCircle"
 $SettingsFile  = Join-Path $PrefsDir "settings.ini"

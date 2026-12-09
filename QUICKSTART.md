@@ -8,11 +8,11 @@ Get up and running in under 5 minutes.
 
 ## Step 1 — Get the installer & install
 
-**No git?** Download the zip for your platform: **[⬇ macOS](https://github.com/netwho/PacketCircle/raw/main/downloads/PacketCircle-v0.6.4-macOS-universal.zip)** · **[⬇ Linux](https://github.com/netwho/PacketCircle/raw/main/downloads/PacketCircle-v0.6.4-Linux-x86_64.zip)** · **[⬇ Windows](https://github.com/netwho/PacketCircle/raw/main/downloads/PacketCircle-v0.6.4-Windows-x86_64.zip)** — unzip it and run the installer inside. No account needed.
+**No git?** Download the zip for your platform: **[⬇ macOS](https://github.com/netwho/PacketCircle/raw/main/downloads/PacketCircle-v0.6.5-macOS-universal.zip)** · **[⬇ Linux](https://github.com/netwho/PacketCircle/raw/main/downloads/PacketCircle-v0.6.5-Linux-x86_64.zip)** · **[⬇ Windows](https://github.com/netwho/PacketCircle/raw/main/downloads/PacketCircle-v0.6.5-Windows-x86_64.zip)** — unzip it and run the installer inside. No account needed.
 
 **git users:** `git clone https://github.com/netwho/PacketCircle.git`
 
-Then run the installer for your platform and follow the prompts. Always choose **v.0.6.4** (latest). v.0.4.7 is the last v0.4.x release.
+Then run the installer for your platform and follow the prompts. Always choose **v.0.6.5** (latest). v.0.4.7 is the last v0.4.x release.
 
 | Platform | From the `installer/` folder |
 |---|---|
@@ -85,7 +85,7 @@ Switch to **Graph** view for a topology-based perspective:
 - **Node color** — Service/Port (what each host does), Role (internal/external), or Protocol
 - **Legend** — lists the real protocols found in the capture (TLS, HTTP, SSH, DNS, SNMP, STP …); untick one to hide its connections
 - **Hosts: Name | Address** — show names learned from the capture (DNS, NetBIOS, DHCP, TLS server name …) or raw addresses
-- **TLS and elliptic curves**: for each connection the TLS info dialog flags key exchange, certificate key and signature that use elliptic curves, with P-256 highlighted. Tick **Cryptography (EC / P-256)** in the PDF dialog for one row per TLS session
+- **TLS and elliptic curves**: for each connection the TLS info dialog flags key exchange, certificate key and signature that use elliptic curves, with P-256 highlighted, and the size of RSA certificate keys (below 2048 bits is marked weak). Tick **Cryptography (EC / P-256)** in the PDF dialog for one row per TLS session
 - **Process**: the conversation panel shows `Process: name (pid)` when the capture has process information. On macOS capture with `sudo /usr/sbin/tcpdump -i pktap,en1 -P -w capture.pcapng` (Wireshark's dumpcap/tshark drop it)
 
 ![Process in the connection panel](screenshots/packetcircle-process-info.png)

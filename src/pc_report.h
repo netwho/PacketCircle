@@ -52,6 +52,7 @@ struct PcCryptoRow {
     QString sig;               /* signature algorithm */
     bool kexEC = false, certEC = false, sigEC = false;
     bool kexP256 = false, certP256 = false, sigP256 = false;
+    unsigned rsaBits = 0;      /* RSA modulus size of the leaf certificate (0 = not RSA / not seen) */
     bool certSeen = false;     /* a certificate was visible (not encrypted TLS 1.3) */
 };
 

@@ -2,6 +2,14 @@
 
 All notable changes to PacketCircle will be documented in this file.
 
+## [0.6.5] - 2026-12-09 — RSA key size (TLS)
+
+- TLS Information shows the **RSA key size** of each certificate ("RSA 2048"); keys below 2048 bits are
+  marked as weak. The Elliptic-Curve Cryptography block's Certificate key row gives the size too.
+- The report's Cryptography section shows the size in the Certificate key column (amber below 2048 bits)
+  and has a new card "RSA certificate keys" with the count and how many are below 2048 bits.
+- Checked with a 2048-bit RSA certificate; as in 0.6.4, TLS 1.3 certificates are encrypted and not visible.
+
 ## [0.6.4] - 2026-12-09 — TCP Stats charts, host names, higher-level protocols, EC / P-256 detection
 
 ### TCP Stats

@@ -10,11 +10,11 @@ Everything you need to install, update, or remove PacketCircle on any supported 
 
 | Platform | Download | Then |
 |---|---|---|
-| **macOS** (Apple Silicon + Intel) | **[⬇ PacketCircle-v0.6.4-macOS-universal.zip](https://github.com/netwho/PacketCircle/raw/main/downloads/PacketCircle-v0.6.4-macOS-universal.zip)** | in Terminal, in the unzipped folder: `./install.sh` |
-| **Linux** x86_64 | **[⬇ PacketCircle-v0.6.4-Linux-x86_64.zip](https://github.com/netwho/PacketCircle/raw/main/downloads/PacketCircle-v0.6.4-Linux-x86_64.zip)** | in the unzipped folder: `./install.sh` |
-| **Windows** x64 | **[⬇ PacketCircle-v0.6.4-Windows-x86_64.zip](https://github.com/netwho/PacketCircle/raw/main/downloads/PacketCircle-v0.6.4-Windows-x86_64.zip)** | double-click `install.bat` in the unzipped folder |
+| **macOS** (Apple Silicon + Intel) | **[⬇ PacketCircle-v0.6.5-macOS-universal.zip](https://github.com/netwho/PacketCircle/raw/main/downloads/PacketCircle-v0.6.5-macOS-universal.zip)** | in Terminal, in the unzipped folder: `./install.sh` |
+| **Linux** x86_64 | **[⬇ PacketCircle-v0.6.5-Linux-x86_64.zip](https://github.com/netwho/PacketCircle/raw/main/downloads/PacketCircle-v0.6.5-Linux-x86_64.zip)** | in the unzipped folder: `./install.sh` |
+| **Windows** x64 | **[⬇ PacketCircle-v0.6.5-Windows-x86_64.zip](https://github.com/netwho/PacketCircle/raw/main/downloads/PacketCircle-v0.6.5-Windows-x86_64.zip)** | double-click `install.bat` in the unzipped folder |
 
-Each zip unpacks to one folder with the installer script(s), the current release (v.0.6.4), the legacy v.0.4.7 and a README.txt. No account, no git needed. The platform sections below explain the installer.
+Each zip unpacks to one folder with the installer script(s), the current release (v.0.6.5), the legacy v.0.4.7 and a README.txt. No account, no git needed. The platform sections below explain the installer.
 
 ### git users (all platforms)
 
@@ -23,7 +23,7 @@ git clone https://github.com/netwho/PacketCircle.git
 cd PacketCircle
 ```
 
-The `installer/` directory is included in the repository at the root level, with all platforms and both plugin versions (v.0.6.4 and v.0.4.7).
+The `installer/` directory is included in the repository at the root level, with all platforms and both plugin versions (v.0.6.5 and v.0.4.7).
 
 ---
 
@@ -44,14 +44,14 @@ The `installer/` directory is included in the repository at the root level, with
 
 ## Which Version to Install?
 
-The installer offers **v.0.6.4** (latest) and **v.0.4.7** (last v0.4.x). **Always choose v.0.6.4** unless you have a specific reason to stay on v.0.4.7. Only v.0.6.4 runs on Wireshark 5.0.
+The installer offers **v.0.6.5** (latest) and **v.0.4.7** (last v0.4.x). **Always choose v.0.6.5** unless you have a specific reason to stay on v.0.4.7. Only v.0.6.5 runs on Wireshark 5.0.
 
 | Version | Highlights |
 |---|---|
-| **v.0.6.4** (recommended) | TCP Stats with six charts, host names from the capture, legend with the real protocols, process name in the conversation panel, EC / P-256 info per TLS connection, Detailed PDF report, Wireshark 5.0 support, native-style Circle view with conversation list and docked connection panel, TCP Quality score, Wireshark Expert Info per connection, Follow TCP / TCP Details / TCP Stats, compare two conversations, protocol button for detected protocols (HTTP, FTP, DNS, TLS, …) |
+| **v.0.6.5** (recommended) | RSA key size in the TLS details and the PDF report, TCP Stats with six charts, host names from the capture, legend with the real protocols, process name in the conversation panel, EC / P-256 info per TLS connection, Detailed PDF report, Wireshark 5.0 support, native-style Circle view with conversation list and docked connection panel, TCP Quality score, Wireshark Expert Info per connection, Follow TCP / TCP Details / TCP Stats, compare two conversations, protocol button for detected protocols (HTTP, FTP, DNS, TLS, …) |
 | **v.0.4.7** (legacy) | 20+ protocol info dialogs, ntopng & Malcolm/Arkime integration, settings menu, TCP/UDP transport details, Connection Details popup & context menu |
 
-For v.0.6.4 the installer also asks for a **feature set**: **Full** (default) includes the Graph View beta; **Without Graph View** leaves it off.
+For v.0.6.5 the installer also asks for a **feature set**: **Full** (default) includes the Graph View beta; **Without Graph View** leaves it off.
 
 You can switch versions at any time by re-running the installer.
 
@@ -69,7 +69,7 @@ You can switch versions at any time by re-running the installer.
 
 ### Installer (recommended)
 
-From the unzipped `PacketCircle-v0.6.4-macOS-universal` folder, or from a clone:
+From the unzipped `PacketCircle-v0.6.5-macOS-universal` folder, or from a clone:
 
 ```bash
 cd PacketCircle/installer/macos-universal    # clone only
@@ -86,12 +86,12 @@ Find your exact plugin path in Wireshark under **Help → About Wireshark → Fo
 ```bash
 # Wireshark 4.6.x (macOS uses dashes: 4-6):
 mkdir -p ~/.local/lib/wireshark/plugins/4-6/epan/
-cp installer/macos-universal/v.0.6.4/packetcircle.so \
+cp installer/macos-universal/v.0.6.5/packetcircle.so \
    ~/.local/lib/wireshark/plugins/4-6/epan/packetcircle.so
 
 # Wireshark 5.0.x (UI plugin):
 mkdir -p ~/.local/lib/wireshark/plugins/5-0/ui/
-cp installer/macos-universal/v.0.6.4/packetcircle-ws50.so \
+cp installer/macos-universal/v.0.6.5/packetcircle-ws50.so \
    ~/.local/lib/wireshark/plugins/5-0/ui/packetcircle.so
 
 # Or v.0.4.7 (legacy, Wireshark 4.6.x only):
@@ -107,7 +107,7 @@ Restart Wireshark after installing.
 
 ### Installer (recommended)
 
-From the unzipped `PacketCircle-v0.6.4-Linux-x86_64` folder, or from a clone:
+From the unzipped `PacketCircle-v0.6.5-Linux-x86_64` folder, or from a clone:
 
 ```bash
 cd PacketCircle/installer/linux-x86_64    # clone only
@@ -135,20 +135,20 @@ sudo zypper install libQt6Widgets6       # openSUSE
 ```bash
 # Pick the binary matching your Wireshark version (see the matrix below).
 
-# Example: Wireshark 4.6.x, v.0.6.4:
+# Example: Wireshark 4.6.x, v.0.6.5:
 mkdir -p ~/.local/lib/wireshark/plugins/4.6/epan/
-cp installer/linux-x86_64/v.0.6.4/packetcircle-ws46.so \
+cp installer/linux-x86_64/v.0.6.5/packetcircle-ws46.so \
    ~/.local/lib/wireshark/plugins/4.6/epan/packetcircle.so
 
-# Example: Wireshark 5.0.x, v.0.6.4 (UI plugin):
+# Example: Wireshark 5.0.x, v.0.6.5 (UI plugin):
 mkdir -p ~/.local/lib/wireshark/plugins/5.0/ui/
-cp installer/linux-x86_64/v.0.6.4/packetcircle-ws50.so \
+cp installer/linux-x86_64/v.0.6.5/packetcircle-ws50.so \
    ~/.local/lib/wireshark/plugins/5.0/ui/packetcircle.so
 ```
 
 ### Supported Wireshark × Plugin Version Matrix (Linux)
 
-| Wireshark | Folder | v.0.6.4 binary | v.0.4.7 binary |
+| Wireshark | Folder | v.0.6.5 binary | v.0.4.7 binary |
 |---|---|---|---|
 | 4.0.x | `4.0/epan/` | `packetcircle-ws40.so` | `packetcircle-ws40.so` |
 | 4.2.x | `4.2/epan/` | `packetcircle-ws42.so` | `packetcircle-ws42.so` |
@@ -164,7 +164,7 @@ cp installer/linux-x86_64/v.0.6.4/packetcircle-ws50.so \
 
 ### Installer (recommended)
 
-**Double-click `install.bat`** in the unzipped `PacketCircle-v0.6.4-Windows-x86_64` folder, or run from a Command Prompt in a clone:
+**Double-click `install.bat`** in the unzipped `PacketCircle-v0.6.5-Windows-x86_64` folder, or run from a Command Prompt in a clone:
 
 ```cmd
 cd installer\windows-x86_64
@@ -193,14 +193,14 @@ Set-ExecutionPolicy -Scope CurrentUser -ExecutionPolicy RemoteSigned
 # Check your exact path: Help → About Wireshark → Folders → Personal Plugins
 # The file must be named packetcircle.dll in the plugin folder.
 
-# Wireshark 4.6.x, v.0.6.4:
+# Wireshark 4.6.x, v.0.6.5:
 New-Item -ItemType Directory -Force "$env:APPDATA\Wireshark\plugins\4.6\epan" | Out-Null
-Copy-Item installer\windows-x86_64\v.0.6.4\packetcircle-ws46.dll `
+Copy-Item installer\windows-x86_64\v.0.6.5\packetcircle-ws46.dll `
           "$env:APPDATA\Wireshark\plugins\4.6\epan\packetcircle.dll"
 
-# Wireshark 5.0.x, v.0.6.4 (UI plugin):
+# Wireshark 5.0.x, v.0.6.5 (UI plugin):
 New-Item -ItemType Directory -Force "$env:APPDATA\Wireshark\plugins\5.0\ui" | Out-Null
-Copy-Item installer\windows-x86_64\v.0.6.4\packetcircle-ws50.dll `
+Copy-Item installer\windows-x86_64\v.0.6.5\packetcircle-ws50.dll `
           "$env:APPDATA\Wireshark\plugins\5.0\ui\packetcircle.dll"
 
 # Or v.0.4.7 (legacy, Wireshark 4.6.x only):

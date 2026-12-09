@@ -105,7 +105,8 @@ static QString pcCertKeyText(const tls_cert_info_t *cert)
     if (!cert || (!cert->key_algorithm && !cert->key_curve)) return QString();
     const QString alg = QString::fromUtf8(cert->key_algorithm ? cert->key_algorithm : "");
     if (cert->key_curve) return QString("EC %1").arg(QString::fromUtf8(cert->key_curve));
-    if (alg.contains("rsa", Qt::CaseInsensitive)) return QStringLiteral("RSA");
+    if (alg.contains("rsa", Qt::CaseInsensitive))
+        return cert->key_bits ? QString("RSA %1").arg(cert->key_bits) : QStringLiteral("RSA");
     if (alg.contains("ecpublickey", Qt::CaseInsensitive)) return QStringLiteral("EC");
     if (alg.contains("25519")) return QStringLiteral("Ed25519");
     return alg;
@@ -139,7 +140,7 @@ static bool pcProtoMatchByName(const char *top, int *id, QString *label)
 }
 
 /* ── Plugin version — single source of truth ───────────────────────────── */
-static constexpr char PC_VERSION[] = "v.0.6.4";
+static constexpr char PC_VERSION[] = "v.0.6.5";
 
 /* ------------------------------------------------------------------ */
 /* Theme detection: uses the same logic as Wireshark's ColorUtils::   */
@@ -3614,6 +3615,7 @@ void MainWindow::fillReportOptions(PcReportOptions &opt)
                         r.sig = QString::fromUtf8(tls->sig_algorithm ? tls->sig_algorithm : "");
                         r.certKey = pcCertKeyText(tls->certificates ? (tls_cert_info_t *)tls->certificates->data : nullptr);
                         r.certSeen = !r.certKey.isEmpty();
+                        { const tls_cert_info_t *lf = tls->certificates ? (const tls_cert_info_t *)tls->certificates->data : nullptr; r.rsaBits = lf ? lf->key_bits : 0; if (lf && lf->key_curve) r.rsaBits = 0; }
                         r.kexEC = ec.kex_ec; r.certEC = ec.cert_ec; r.sigEC = ec.sig_ec;
                         r.kexP256 = ec.kex_p256; r.certP256 = ec.cert_p256; r.sigP256 = ec.sig_p256;
                         /* A conversation appears once per direction (server port, then the client's
@@ -12625,6 +12627,8 @@ void ConnectionPopup::showTlsInfoForRow(int row)
             };
             const tls_cert_info_t *leaf = tls->certificates ? (const tls_cert_info_t *)tls->certificates->data : nullptr;
             QString certText = pcCertKeyText(leaf);
+            if (leaf && leaf->key_bits && certText.startsWith("RSA"))
+                certText += leaf->key_bits < 2048 ? QString(" bits (below 2048, considered weak)") : QString(" bits");
             if (certText.isEmpty()) certText = tls->certificates ? QString("not decoded")
                                                : QString("not visible (encrypted in TLS 1.3, or not captured)");
             html += "<table cellpadding='3'>";

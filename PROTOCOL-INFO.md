@@ -28,7 +28,7 @@ Protocol info options are enabled/disabled based on the destination port of the 
 | JA3 / JA4 | Client and server fingerprints for threat detection |
 | Key Exchange | TLS 1.3 key share group or TLS 1.2 ServerKeyExchange curve |
 | Elliptic-Curve Cryptography | Per connection: key exchange, certificate key and signature flagged as EC, with **P-256** (secp256r1) highlighted. In TLS 1.3 the certificate and handshake signature are encrypted, so only the key-exchange group is visible unless the capture has decryption keys |
-| Certificate Chain | Subject, issuer, validity (not-before / not-after), public key (EC curve or RSA), Subject Alternative Names (SANs) |
+| Certificate Chain | Subject, issuer, validity (not-before / not-after), public key (EC curve, or RSA with its size in bits; below 2048 is marked weak), Subject Alternative Names (SANs) |
 | Handshake Stats | Handshake count, session reuse, alert messages |
 | Traffic Summary | Matched packet count |
 

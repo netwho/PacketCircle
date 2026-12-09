@@ -276,6 +276,7 @@ typedef struct _tls_cert_info {
     GList *san_dns_names;     /* List of SAN DNS names (gchar*) */
     gchar *key_algorithm;     /* Public key algorithm, e.g. "id-ecPublicKey", "rsaEncryption" */
     gchar *key_curve;         /* EC named curve, e.g. "secp256r1" (NULL for RSA etc.) */
+    guint  key_bits;          /* RSA modulus size in bits (0 if not RSA / not decoded) */
 } tls_cert_info_t;
 
 /* TLS connection information extracted from handshake packets */

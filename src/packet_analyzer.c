@@ -2880,6 +2880,11 @@ static void walk_tls_proto_tree(proto_node *node, tls_walk_ctx_t *ctx, int depth
                     ctx->cur_cert->key_algorithm = v;
                 }
             }
+            if (g_strcmp0(abbrev, "pkixalgs.modulus") == 0 && ctx->cur_cert->key_bits == 0) {
+                /* DER INTEGER: a leading 0x00 byte keeps the value positive, so a 2048-bit modulus is 257 bytes */
+                guint len = (guint)fi->length;
+                ctx->cur_cert->key_bits = (len % 8 == 1) ? (len - 1) * 8 : len * 8;
+            }
             if (g_strcmp0(abbrev, "pkixalgs.namedCurve") == 0 && !ctx->cur_cert->key_curve) {
                 fill_label_compat(fi, label);
                 gchar *v = label_value(label);               /* "1.2.840.10045.3.1.7 (secp256r1)" */
