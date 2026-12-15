@@ -434,6 +434,9 @@ typedef struct {
     const guint8 *payload; guint32 payload_len;     /* tcp.payload (points into the tree; copy before reset) */
 
     gchar    proc_name[64]; guint32 proc_pid; gboolean proc_pid_found;   /* frame.process.* / frame.darwin.process_info.* */
+    guint32  tls_hs_type;       /* handshake message being walked                     */
+    guint32  tls_sh_version;    /* version of the Server Hello being walked, 0 = none */
+    guint8   tls_seen;          /* PC_TLS_SEEN_*                                      */
     comm_pair_t *pair;          /* where expert items are recorded                 */
     guint32  frame_num;
     gboolean frame_has_expert;  /* at least one note / warning / error            */
@@ -775,6 +778,37 @@ static void pc_note_analysis_flag(const gchar *ab, pc_pkt_ctx_t *ctx)
     else if (strcmp(f, "duplicate_packet")        == 0) ctx->a_duplicate_packet = TRUE;
 }
 
+/* A Server Hello is complete (the next handshake message or the packet ended). */
+static void pc_tls_commit(pc_pkt_ctx_t *ctx)
+{
+    switch (ctx->tls_sh_version) {
+    case 0x0300: ctx->tls_seen |= PC_TLS_SEEN_SSL30; break;
+    case 0x0301: ctx->tls_seen |= PC_TLS_SEEN_TLS10; break;
+    case 0x0302: ctx->tls_seen |= PC_TLS_SEEN_TLS11; break;
+    case 0x0303: ctx->tls_seen |= PC_TLS_SEEN_TLS12; break;
+    case 0x0304: ctx->tls_seen |= PC_TLS_SEEN_TLS13; break;
+    default: break;
+    }
+    ctx->tls_sh_version = 0;
+}
+
+/* TLS version for the connection panel. TLS 1.3 keeps 1.2 in the Server Hello's
+ * version field and names itself in supported_versions, which comes later. */
+static void pc_note_tls_field(const gchar *ab, field_info *fi, pc_pkt_ctx_t *ctx)
+{
+    if (strcmp(ab, "tls.handshake.type") == 0) {
+        pc_tls_commit(ctx);
+        ctx->tls_hs_type = fvalue_get_uinteger(PC_FI_VALUE(fi));
+    } else if (ctx->tls_hs_type == 2 &&
+               (strcmp(ab, "tls.handshake.version") == 0 ||
+                strcmp(ab, "tls.handshake.extensions.supported_version") == 0)) {
+        ctx->tls_sh_version = fvalue_get_uinteger(PC_FI_VALUE(fi));
+    } else if (strcmp(ab, "tls.record.version") == 0 &&
+               fvalue_get_uinteger(PC_FI_VALUE(fi)) == 0x0303) {
+        ctx->tls_seen |= PC_TLS_SEEN_RECORD12;
+    }
+}
+
 static void pc_walk_packet_tree(proto_node *node, pc_pkt_ctx_t *ctx, int depth)
 {
     if (!node || depth > 60) return;
@@ -805,6 +839,8 @@ static void pc_walk_packet_tree(proto_node *node, pc_pkt_ctx_t *ctx, int depth)
         }
         if (ctx->names && !ctx->in_icmp)
             pc_harvest_field(ab, fi, ctx);
+        if (!ctx->in_icmp && ab[0] == 't' && strncmp(ab, "tls.", 4) == 0)
+            pc_note_tls_field(ab, fi, ctx);
         if (strcmp(ab, "icmp") == 0 || strcmp(ab, "icmpv6") == 0) {
             if (!ctx->in_icmp) { ctx->in_icmp = TRUE; entered_icmp = TRUE; }
         } else if (!ctx->in_icmp) {
@@ -1431,6 +1467,8 @@ static tap_packet_status circle_vis_tap_packet_cb(void *tapdata, packet_info *pi
         pctx.names     = tap_data->host_names;
         pctx.dns_rank  = -1;
         pc_walk_packet_tree((proto_node *)edt->tree, &pctx, 0);
+        pc_tls_commit(&pctx);
+        pair->tls_seen |= pctx.tls_seen;
         if (pctx.frame_has_expert)
             pair->expert_frames++;
         if (pctx.proc_name[0]) {
@@ -2480,6 +2518,26 @@ cleanup_analysis:
     result->encap_name = wan_name ? g_strdup(wan_name) : NULL;
 
     /* Convert hash table to list */
+    /* The panel may get only one direction of a conversation (the other one can be
+     * outside the Top N), and the Server Hello is in just one of them: give both
+     * directions the same TLS version bits. */
+    {
+        GHashTableIter it; gpointer k, v;
+        g_hash_table_iter_init(&it, s_tap_data->pairs_table);
+        while (g_hash_table_iter_next(&it, &k, &v)) {
+            comm_pair_t *one = (comm_pair_t *)v;
+            gchar *rk = g_strdup_printf("%s->%s", one->dst_addr, one->src_addr);
+            comm_pair_t *other = (comm_pair_t *)g_hash_table_lookup(s_tap_data->pairs_table, rk);
+            g_free(rk);
+            if (other) {
+                one->has_reverse = TRUE;
+                other->has_reverse = TRUE;
+                one->tls_seen |= other->tls_seen;
+                other->tls_seen = one->tls_seen;
+            }
+        }
+    }
+
     guint pairs_in_table = g_hash_table_size(s_tap_data->pairs_table);
     ws_log(WS_LOG_DOMAIN, LOG_LEVEL_INFO, "Converting %u pairs from hash table to list", pairs_in_table);
     
@@ -2689,6 +2747,7 @@ static void free_tls_cert_info(gpointer data)
         g_list_free_full(cert->san_dns_names, g_free);
     g_free(cert->key_algorithm);
     g_free(cert->key_curve);
+    g_free(cert->signed_with);
     g_free(cert);
 }
 
@@ -2704,6 +2763,11 @@ void packet_analyzer_free_tls_info(tls_info_t *info)
     g_free(info->ja4s);
     g_free(info->kex_group);
     g_free(info->kex_source);
+    for (int side = 0; side < 2; side++) {
+        g_free(info->ssh_banner[side]);
+        g_free(info->ssh_addr[side]);
+        for (int k = 0; k < 6; k++) g_free(info->ssh_lists[side][k]);
+    }
     if (info->certificates)
         g_list_free_full(info->certificates, free_tls_cert_info);
     g_free(info);
@@ -2721,6 +2785,9 @@ typedef struct {
     int             cur_hs_type; /* handshake type of the message being walked (0 = none) */
     int             ver_rank;    /* strength of the source of info->version (see walk_tls_proto_tree) */
     int             cert_index;  /* how many certificates we've seen */
+    int             side;        /* of the packet being walked: 0 = sent from the queried port */
+    guint32         src_port;
+    const gchar    *src_addr;
 } tls_walk_ctx_t;
 
 /* Portable wrapper around proto_item_fill_label() which gained a third
@@ -2756,6 +2823,26 @@ static void walk_tls_proto_tree(proto_node *node, tls_walk_ctx_t *ctx, int depth
         const gchar *name   = fi->hfinfo->name ? fi->hfinfo->name : "";
         gchar label[ITEM_LABEL_LENGTH];
         label[0] = '\0';
+
+        /* ---- SSH identification string and KEXINIT name-lists ----
+         * Read from the bytes: the display label is cut off long before these lists end. */
+        if (strncmp(abbrev, "ssh.", 4) == 0 && fi->ds_tvb && fi->length > 0 && fi->length < 8192) {
+            static const char *const fields[6] = {
+                "ssh.kex_algorithms", "ssh.server_host_key_algorithms",
+                "ssh.encryption_algorithms_client_to_server", "ssh.encryption_algorithms_server_to_client",
+                "ssh.mac_algorithms_client_to_server", "ssh.mac_algorithms_server_to_client" };
+            gchar **slot = NULL;
+            if (strcmp(abbrev, "ssh.protocol") == 0) slot = &ctx->info->ssh_banner[ctx->side];
+            for (int k = 0; !slot && k < 6; k++)
+                if (strcmp(abbrev, fields[k]) == 0) slot = &ctx->info->ssh_lists[ctx->side][k];
+            if (slot && !*slot &&
+                tvb_captured_length_remaining(fi->ds_tvb, fi->start) >= fi->length) {
+                *slot = g_strndup((const gchar *)tvb_get_ptr(fi->ds_tvb, fi->start, fi->length), fi->length);
+                g_strchomp(*slot);
+                ctx->info->ssh_port[ctx->side] = ctx->src_port;
+                if (!ctx->info->ssh_addr[ctx->side]) ctx->info->ssh_addr[ctx->side] = g_strdup(ctx->src_addr);
+            }
+        }
 
         /* ---- TLS supported_versions extension (authoritative for TLS 1.3) ----
          * In TLS 1.3 the record-layer and handshake version fields are frozen
@@ -2860,6 +2947,18 @@ static void walk_tls_proto_tree(proto_node *node, tls_walk_ctx_t *ctx, int depth
             g_free(ctx->info->kex_source);
             ctx->info->kex_group  = label_value(label);
             ctx->info->kex_source = g_strdup("ServerKeyExchange");
+        }
+
+        /* ---- How the leaf certificate was signed (comes before its public key) ---- */
+        if (!ctx->in_spki && ctx->cur_cert && ctx->cert_index == 1 && !ctx->cur_cert->signed_with &&
+            g_strcmp0(abbrev, "x509af.algorithm.id") == 0) {
+            fill_label_compat(fi, label);
+            const gchar *par = strchr(label, '(');
+            if (par) {
+                ctx->cur_cert->signed_with = g_strdup(par + 1);
+                gchar *e = strrchr(ctx->cur_cert->signed_with, ')');
+                if (e) *e = '\0';
+            }
         }
 
         /* ---- Certificate public key (subjectPublicKeyInfo) ---- */
@@ -3022,8 +3121,9 @@ static void walk_tls_proto_tree(proto_node *node, tls_walk_ctx_t *ctx, int depth
 static gboolean pc_name_is_p256(const gchar *s)
 {
     gchar *l = s ? g_ascii_strdown(s, -1) : NULL;
-    gboolean r = l && (strstr(l, "secp256r1") || strstr(l, "prime256v1") ||
-                       strstr(l, "p-256") || strstr(l, "p256"));
+    /* A bare "p256" inside a longer name is another curve: secp256k1, brainpoolP256r1. */
+    gboolean r = l && (strcmp(l, "p256") == 0 || strstr(l, "secp256r1") ||
+                       strstr(l, "prime256v1") || strstr(l, "p-256"));
     g_free(l);
     return r;
 }
@@ -3156,6 +3256,9 @@ tls_info_t* packet_analyzer_extract_tls_info(capture_file *cf,
 
                     if (addr_ok && port_ok) {
                         matched++;
+                        ctx.src_port = edt->pi.srcport;
+                        ctx.src_addr = pkt_src;
+                        ctx.side = edt->pi.srcport == (guint32)port ? 0 : 1;
                         walk_tls_proto_tree(edt->tree, &ctx, 0);
                     }
                 }

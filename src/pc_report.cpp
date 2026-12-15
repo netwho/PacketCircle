@@ -21,6 +21,7 @@
 #include "pc_report.h"
 #include "ui_bridge.h"
 
+#include <QDate>
 #include <QPdfWriter>
 #include <QPainter>
 #include <QBuffer>
@@ -471,9 +472,9 @@ Note sectionNote(int s)
         "Totals per severity, one card per finding type (what it means, when it is often harmless) and the warnings and errors per conversation.",
         "Work from errors to warnings. Many findings are normal at the start of a capture or with SPAN ports; the notes on each card say when." };
     case PCR_CRYPTO: return {
-        "The TLS handshakes in the capture: ServerHello key share or ServerKeyExchange curve, the server certificate public key and the handshake signature algorithm.",
-        "One row per TLS session: key-exchange group, certificate key type and curve, signature algorithm and whether an elliptic curve (EC) or P-256 is involved.",
-        "P-256 (secp256r1, prime256v1) is the most common NIST curve. EC is flagged wherever a curve is used for key exchange, certificate key or signature. In TLS 1.3 the certificate is encrypted, so only the key exchange and signature algorithm are visible." };
+        "The TLS handshakes in the capture (suite, key-exchange group, server certificate, signature) and the SSH negotiation (identification strings and both KEXINIT messages).",
+        "A strength rating per TLS and SSH session (Excellent, Good, Weak, Suspicious) with a legend and the reason for every rating below Excellent; then, for TLS, the key-exchange group, certificate key, signature and the P-256 flag.",
+        "The rating is how hard the negotiated encryption would be to break: the weakest of version, cipher, key exchange, certificate key and signature that is visible. It does not judge the software, unseen key sizes or algorithms that were only offered. In TLS 1.3 the certificate is encrypted and therefore not rated. SSH sessions appear only when the start of the connection was captured." };
     case PCR_GLOSSARY: return {
         "PacketCircle report vocabulary.",
         "Plain-language definitions with the page of the section that uses each term.",
@@ -637,6 +638,7 @@ private:
     void expertTypeTable(int limit);
     void expert();
     void crypto();
+    void strength();
     void glossary();
     void closing();
     void summaryReport();
@@ -1242,9 +1244,93 @@ void Renderer::expert()
     }
 }
 
+/* The colour-coded rating of every session, the reasons, and how to read them. */
+void Renderer::strength()
+{
+    auto bare = [](const QString &s) { int q = s.indexOf(QStringLiteral(" (")); return q > 0 ? s.left(q) : s; };
+    QList<PcRated> ratings, tls;
+    for (const PcCryptoRow &r : o.crypto)
+        tls.append(pc_rate_tls_session(r.version, r.cipher, r.kex, r.certKey, r.rsaBits,
+                                       r.sig.isEmpty() ? r.signedWith : r.sig));
+    ratings = tls;
+    for (const PcSshRow &s : o.ssh) ratings.append(s.result.rated);
+
+    int n[PC_RATINGS] = {0, 0, 0, 0};
+    for (const PcRated &x : ratings) n[x.rating]++;
+    QVector<QPair<QString, QString>> counts;
+    for (int i = 0; i < PC_RATINGS; i++) counts.append({pc_rating_label(PcRating(i)), grouped(n[i])});
+    cards(counts, 4);
+
+    h2("How to read the ratings");
+    para("The rating answers one question: how hard would it be to break the encryption of this session? It is the weakest "
+         "of the protocol version, cipher suite or algorithms, key-exchange group, certificate key and signature that the capture shows.",
+         9.5, MUTED);
+    for (int i = 0; i < PC_RATINGS; i++)
+        para(QString("%1: %2").arg(pc_rating_label(PcRating(i)), pc_rating_meaning(PcRating(i))), 9.5, pc_rating_color(PcRating(i)));
+    para("Not covered: flaws in a particular program, the strength of passwords and keys you cannot see, algorithms that were "
+         "offered but not chosen, and future quantum computers, which would break today's elliptic-curve, Diffie-Hellman and RSA "
+         "key exchanges (post-quantum hybrids such as X25519MLKEM768 protect against that).", 8.8, MUTED);
+
+    if (!o.crypto.isEmpty()) {
+        h2("TLS sessions by strength");
+        QVector<QVector<Cell>> t;
+        for (int i = 0; i < o.crypto.size(); i++) {
+            const PcCryptoRow &r = o.crypto[i];
+            const QColor col = pc_rating_color(tls[i].rating);
+            QString ver = bare(r.version);
+            ver.remove(QStringLiteral("TLS "));
+            t.append({c(QString("%1 <-> %2 :%3").arg(r.a, r.b).arg(r.port)), c(ver),
+                      c(r.cipher.isEmpty() ? QStringLiteral("-") : bare(r.cipher)),
+                      Cell{pc_rating_label(tls[i].rating), col, col}});
+        }
+        table({{"Conversation", 150, false}, {"TLS", 36, false}, {"Cipher suite", 232, false}, {"Strength", 68, false}}, t);
+    }
+    if (!o.ssh.isEmpty()) {
+        h2("SSH sessions by strength");
+        for (const PcSshRow &s : o.ssh) {
+            const PcSshResult &x = s.result;
+            para(QString("%1 -> %2 :%3   %4").arg(s.client, s.server).arg(s.port).arg(pc_rating_label(x.rated.rating)),
+                 10, pc_rating_color(x.rated.rating));
+            auto both = [](const QString *v) { return v[0] == v[1] ? v[0] : v[0] + " / " + v[1]; };
+            const bool aead = pc_ssh_is_aead(x.cipher[0]) && pc_ssh_is_aead(x.cipher[1]);
+            para(QString("Key exchange %1; host key %2; cipher %3; MAC %4.  %5")
+                 .arg(x.kex, x.hostKey, both(x.cipher), aead ? QStringLiteral("built into the cipher") : both(x.mac), s.banner),
+                 8.8, MUTED);
+        }
+    }
+
+    /* every reservation once, with how many sessions it concerns */
+    struct Why { PcRating rating; QString text; int n; };
+    QList<Why> why;
+    for (const PcRated &x : ratings)
+        for (const PcReason &reason : x.reasons) {
+            int i = 0;
+            while (i < why.size() && why[i].text != reason.why) i++;
+            if (i < why.size()) why[i].n++;
+            else why.append({reason.rating, reason.why, 1});
+        }
+    std::stable_sort(why.begin(), why.end(), [](const Why &a, const Why &b) {
+        return a.rating != b.rating ? a.rating > b.rating : a.n > b.n;
+    });
+    if (!why.isEmpty()) {
+        h2("Why sessions are not rated Excellent");
+        for (const Why &w : why)
+            para(QString("%1 (%2 %3): %4").arg(pc_rating_label(w.rating)).arg(w.n)
+                 .arg(w.n == 1 ? "session" : "sessions", w.text), 9.5, pc_rating_color(w.rating));
+    }
+}
+
 void Renderer::crypto()
 {
     const QList<PcCryptoRow> &rows = o.crypto;
+    if (rows.isEmpty() && o.ssh.isEmpty()) {
+        para(QString("No TLS or SSH handshakes were found in the %1 connections examined. Encrypted sessions that start before "
+                     "the capture, or ports Wireshark does not decode as TLS or SSH, are not visible here.").arg(o.cryptoScanned), 9.5, MUTED);
+        return;
+    }
+    strength();
+    if (rows.isEmpty()) return;
+    h2("TLS: elliptic curves and RSA");
     int ec = 0, p256 = 0, rsa = 0, rsaWeak = 0;
     for (const PcCryptoRow &r : rows) {
         if (r.rsaBits) { rsa++; if (r.rsaBits < 2048) rsaWeak++; }
@@ -1256,17 +1342,12 @@ void Renderer::crypto()
            {"Using P-256", grouped(p256)},
            {"Without EC", grouped(rows.size() - ec)},
            {"RSA certificate keys", rsa ? QString("%1 (%2 below 2048 bits)").arg(grouped(rsa)).arg(rsaWeak) : QStringLiteral("0")}}, 3);
-    if (rows.isEmpty()) {
-        para(QString("No TLS handshakes were found in the %1 connections examined. Encrypted sessions that start before the capture, "
-                     "or ports Wireshark does not decode as TLS, are not visible here.").arg(o.cryptoScanned), 9.5, MUTED);
-        return;
-    }
     QVector<QVector<Cell>> t;
     for (const PcCryptoRow &r : rows) {
         const bool anyEC = r.kexEC || r.certEC || r.sigEC;
         const bool anyP = r.kexP256 || r.certP256 || r.sigP256;
         QString flag = anyP ? "P-256" : (anyEC ? "EC" : "no EC");
-        QColor fc = anyP ? RED : (anyEC ? AMBER : GREY);
+        QColor fc = anyP ? RED : GREY;
         QString conv = QString("%1 <-> %2 :%3").arg(r.a, r.b).arg(r.port);
         QString cert = r.certSeen ? r.certKey : (r.version.contains("1.3") ? QStringLiteral("encrypted") : QStringLiteral("not seen"));
         QString ver = r.version;
@@ -1280,12 +1361,16 @@ void Renderer::crypto()
                   Cell{cert, r.certP256 ? RED : (r.rsaBits && r.rsaBits < 2048 ? AMBER : INK), QColor()},
                   Cell{sig, r.sigP256 ? RED : INK, QColor()}, dot(flag, fc)});
     }
-    h2("Sessions");
+    h2("TLS key exchange, certificate and signature");
     table({{"Conversation", 140, false}, {"TLS", 36, false}, {"Key exchange", 66, false},
            {"Certificate key", 76, false}, {"Signature", 116, false}, {"Flag", 52, false}}, t);
-    para("Red marks P-256 (secp256r1 / prime256v1), including hybrid groups that contain it. Amber marks other elliptic curves "
-         "(x25519, P-384, ECDSA ...). The certificate column also gives the size of RSA keys; amber means below 2048 bits. In TLS 1.3 the certificate and the handshake signature are encrypted: only the key-exchange group is visible there, unless the capture has decryption keys.",
+    para("Red marks P-256 (secp256r1 / prime256v1), including hybrid groups that contain it. Other elliptic curves "
+         "(x25519, P-384, ECDSA ...) are listed as EC and not flagged. The certificate column also gives the size of RSA keys; amber means below 2048 bits. In TLS 1.3 the certificate and the handshake signature are encrypted: only the key-exchange group is visible there, unless the capture has decryption keys.",
          8.8, MUTED);
+    /* __DATE__ is "Dec  3 2026": the day this file was compiled. */
+    const QDate built = QLocale::c().toDate(QString::fromLatin1(__DATE__).simplified(), QStringLiteral("MMM d yyyy"));
+    para(QString("As of %1, the date of this build, there is no public proof that P-256 has been broken (by AI or otherwise).")
+         .arg(built.toString(Qt::ISODate)), 8.8, MUTED);
 }
 
 void Renderer::glossary()
@@ -1361,7 +1446,7 @@ void Renderer::summaryReport()
         if (!d.problems.isEmpty()) { h2("Conversations to look at first"); problemTable(6, false); }
     }
     if (on(PCR_EXPERT) && !d.expertTypes.isEmpty()) { h2("Expert findings"); expertTypeTable(8); }
-    if (on(PCR_CRYPTO)) { h2("Cryptography (EC / P-256)"); crypto(); }
+    if (on(PCR_CRYPTO)) { h2("Cryptography and cipher strength"); crypto(); }
     if (on(PCR_CLOSING)) { h2("Summary"); closing(); }
 }
 
@@ -1418,7 +1503,7 @@ const char *pc_report_section_title(int s)
     case PCR_PROTOCOLS: return "Top protocols";
     case PCR_TCP:       return "TCP analysis";
     case PCR_EXPERT:    return "Expert findings";
-    case PCR_CRYPTO:    return "Cryptography (EC / P-256)";
+    case PCR_CRYPTO:    return "Cryptography and cipher strength";
     case PCR_GLOSSARY:  return "Field glossary";
     case PCR_CLOSING:   return "Summary";
     default:            return "";

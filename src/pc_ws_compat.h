@@ -33,8 +33,8 @@
 #endif
 
 /* tvb_get_guint8() was deprecated in 4.2 and removed in 5.0.
- * tvb_get_uint8() exists since 4.2; map it back for 4.0. */
-#if !PC_WS_AT_LEAST(4, 2)
+ * tvb_get_uint8() exists since 4.4; map it back for 4.0 and 4.2. */
+#if !PC_WS_AT_LEAST(4, 4)
 #  define tvb_get_uint8 tvb_get_guint8
 #endif
 

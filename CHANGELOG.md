@@ -2,6 +2,32 @@
 
 All notable changes to PacketCircle will be documented in this file.
 
+## [0.6.6] - 2026-12-14 — Cipher strength ratings, TLS version and process badges
+
+### Fixed
+
+- A conversation whose other direction was outside the Top N showed only one direction in the connection panel (packet and byte counts, ports, processes, Quality score) and was drawn as a dashed one-way line. Both now use all traffic in the capture
+- Linux, Wireshark 4.2: the plugin referred to `tvb_get_uint8`, which 4.2 does not have, so Wireshark
+  could not load it (also in 0.6.5).
+
+### Connection panel
+
+- The TLS version and the process are shown as coloured badges. Without a Server Hello in the
+  capture, TLS 1.2 records show as "TLS 1.2 / 1.3".
+
+### Cipher strength ratings (TLS, SSL, SSH), same rules as PacketCircle Native
+
+- Every session is rated Excellent, Good, Weak or Suspicious (green to red), with the reason whenever it is not Excellent (new `src/pc_cipher.cpp`).
+- PDF report: the section is now "Cryptography and cipher strength", with rating counts, a legend, a rating per TLS and SSH session and the list of reasons.
+- TLS Information and SSH windows show a Cipher Strength block. SSH negotiation is read from both KEXINIT messages.
+
+- `secp256k1` and `brainpoolP256r1` are no longer flagged as P-256 (in TLS Information and the report).
+  They are still listed as elliptic curves.
+- Only P-256 is flagged: other elliptic curves show a grey "EC" instead of amber, in TLS Information and
+  the report. Amber still marks RSA keys below 2048 bits.
+- The report's Cryptography section states that, as of the build date, there is no public proof that
+  P-256 has been broken.
+
 ## [0.6.5] - 2026-12-09 — RSA key size (TLS)
 
 - TLS Information shows the **RSA key size** of each certificate ("RSA 2048"); keys below 2048 bits are

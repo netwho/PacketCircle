@@ -9,6 +9,7 @@
 #ifndef PC_REPORT_H
 #define PC_REPORT_H
 
+#include "pc_cipher.h"
 #include <QString>
 #include <QImage>
 #include <QList>
@@ -54,6 +55,15 @@ struct PcCryptoRow {
     bool kexP256 = false, certP256 = false, sigP256 = false;
     unsigned rsaBits = 0;      /* RSA modulus size of the leaf certificate (0 = not RSA / not seen) */
     bool certSeen = false;     /* a certificate was visible (not encrypted TLS 1.3) */
+    QString signedWith;        /* certificate signature, used when the handshake shows none */
+};
+
+/* One SSH connection whose algorithm negotiation was captured. */
+struct PcSshRow {
+    QString client, server;    /* endpoints (display names) */
+    int     port = 0;          /* server port */
+    QString banner;            /* server identification string */
+    PcSshResult result;
 };
 
 struct PcReportOptions {
@@ -70,6 +80,7 @@ struct PcReportOptions {
 
     QList<PcCryptoRow> crypto;                        /* TLS sessions analysed (PCR_CRYPTO) */
     int     cryptoScanned = 0;                        /* connections examined for TLS      */
+    QList<PcSshRow> ssh;                              /* SSH sessions (PCR_CRYPTO)          */
 
     PcReportOptions() { for (bool &b : include) b = true; include[PCR_CRYPTO] = false; }
 };

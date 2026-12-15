@@ -112,6 +112,37 @@ static QString pcCertKeyText(const tls_cert_info_t *cert)
     return alg;
 }
 
+/* The SSH negotiation collected by packet_analyzer_extract_tls_info (both sides present). */
+static PcSshResult pcSshNegotiation(const tls_info_t *info)
+{
+    QString lists[2][6], banners[2];
+    for (int side = 0; side < 2; side++) {
+        banners[side] = QString::fromUtf8(info->ssh_banner[side] ? info->ssh_banner[side] : "");
+        for (int k = 0; k < 6; k++)
+            lists[side][k] = QString::fromUtf8(info->ssh_lists[side][k] ? info->ssh_lists[side][k] : "");
+    }
+    /* without the ext-info / strict-kex markers the higher port is the client */
+    return pc_rate_ssh_session(lists, banners, info->ssh_port[0] > info->ssh_port[1]);
+}
+
+/* Heading, coloured badge and reasons for one session's rating. */
+static QString pcStrengthHtml(const PcRated &rated, const QString &headingColor, const QString &dimColor)
+{
+    QString html = QString("<h3 style='color:%1; margin-bottom:4px;'>Cipher Strength</h3>").arg(headingColor);
+    html += QString("<p style='margin:2px 0 4px 0;'><span style='background:%1; color:#ffffff; font-weight:bold;'>&nbsp;%2&nbsp;</span></p>")
+                .arg(pc_rating_color(rated.rating).name(), QString(pc_rating_label(rated.rating)));
+    if (rated.reasons.isEmpty()) {
+        html += QString("<p style='color:%1; margin:0 0 8px 0;'>Current best practice.</p>").arg(dimColor);
+    } else {
+        html += "<table cellpadding='2'>";
+        for (const PcReason &r : rated.reasons)
+            html += QString("<tr><td style='color:%1; font-weight:bold;'>%2</td><td>%3</td></tr>")
+                        .arg(pc_rating_color(r.rating).name(), QString(pc_rating_label(r.rating)), r.why.toHtmlEscaped());
+        html += "</table><br>";
+    }
+    return html;
+}
+
 static bool pc_name_is_p256_ui(const char *curve)
 {
     if (!curve) return false;
@@ -140,7 +171,7 @@ static bool pcProtoMatchByName(const char *top, int *id, QString *label)
 }
 
 /* ── Plugin version — single source of truth ───────────────────────────── */
-static constexpr char PC_VERSION[] = "v.0.6.5";
+static constexpr char PC_VERSION[] = "v.0.6.6";
 
 /* ------------------------------------------------------------------ */
 /* Theme detection: uses the same logic as Wireshark's ColorUtils::   */
@@ -2565,6 +2596,20 @@ void MainWindow::dockConnectionPanel()
     m_connectionPopup->raise();
 }
 
+/* The other direction (B->A) of a conversation.  Searches every pair of the capture,
+ * not only the Top N ones on screen, so the connection panel counts both directions. */
+static comm_pair_t *pcReversePair(const analysis_result_t *result, const comm_pair_t *pair)
+{
+    if (!result || !pair || !pair->has_reverse) return nullptr;
+    for (GList *it = result->pairs; it; it = it->next) {
+        comm_pair_t *p = (comm_pair_t *)it->data;
+        if (p && p != pair && g_strcmp0(p->src_addr, pair->dst_addr) == 0 &&
+            g_strcmp0(p->dst_addr, pair->src_addr) == 0)
+            return p;
+    }
+    return nullptr;
+}
+
 void MainWindow::onLineClicked(comm_pair_t *pair, const QPoint &globalPos)
 {
     if (!pair || !pair->src_addr || !pair->dst_addr)
@@ -2575,19 +2620,8 @@ void MainWindow::onLineClicked(comm_pair_t *pair, const QPoint &globalPos)
      * destroyed (via deleteLater from the auto-close timer).               */
     closeConnectionPanel();
 
-    /* Find the reverse pair (B→A) so the popup can show merged port data */
-    comm_pair_t *reversePair = nullptr;
-    if (m_circle_pairs) {
-        for (GList *iter = m_circle_pairs; iter; iter = iter->next) {
-            comm_pair_t *p = (comm_pair_t *)iter->data;
-            if (!p || !p->src_addr || !p->dst_addr || p == pair) continue;
-            if (g_strcmp0(p->src_addr, pair->dst_addr) == 0 &&
-                g_strcmp0(p->dst_addr, pair->src_addr) == 0) {
-                reversePair = p;
-                break;
-            }
-        }
-    }
+    /* The reverse pair (B→A), so the popup can show merged port data */
+    comm_pair_t *reversePair = pcReversePair(m_analysisResult, pair);
 
     /* Create and show popup immediately so basic info is visible right away */
     m_connectionPopup = new ConnectionPopup(pair, reversePair, m_useMAC, this);
@@ -2600,12 +2634,7 @@ void MainWindow::onLineClicked(comm_pair_t *pair, const QPoint &globalPos)
         for (GList *iter = m_circle_pairs; iter; iter = iter->next) {
             comm_pair_t *p = (comm_pair_t *)iter->data;
             if (!p || !p->src_addr || !p->dst_addr || seen.contains(p) || !p->has_tcp) continue;
-            comm_pair_t *rev = nullptr;
-            for (GList *j = m_circle_pairs; j; j = j->next) {
-                comm_pair_t *q = (comm_pair_t *)j->data;
-                if (q && q != p && q->src_addr && q->dst_addr &&
-                    g_strcmp0(q->src_addr, p->dst_addr) == 0 && g_strcmp0(q->dst_addr, p->src_addr) == 0) { rev = q; break; }
-            }
+            comm_pair_t *rev = pcReversePair(m_analysisResult, p);
             seen.insert(p); if (rev) seen.insert(rev);
             choices.append(ConnectionPopup::CompareChoice{p, rev});
         }
@@ -2812,17 +2841,7 @@ void MainWindow::onTableContextMenu(const QPoint &pos)
     if (!selected) return;
 
     /* Helper: find the reverse pair (reused by several branches) */
-    auto findReverse = [&]() -> comm_pair_t* {
-        if (!m_circle_pairs) return nullptr;
-        for (GList *it = m_circle_pairs; it; it = it->next) {
-            comm_pair_t *p = (comm_pair_t *)it->data;
-            if (!p || !p->src_addr || !p->dst_addr || p == pair) continue;
-            if (g_strcmp0(p->src_addr, pair->dst_addr) == 0 &&
-                g_strcmp0(p->dst_addr, pair->src_addr) == 0)
-                return p;
-        }
-        return nullptr;
-    };
+    auto findReverse = [&]() -> comm_pair_t* { return pcReversePair(m_analysisResult, pair); };
 
     if (selected == filterAction) {
         /* Apply address-only filter */
@@ -3318,7 +3337,7 @@ void MainWindow::onHelpClicked()
 
         "<h3>PDF Export:</h3>"
         "<p style='font-weight: normal;'>Click the <b>PDF</b> button, switch <b>A4</b> or <b>US Legal</b>, untick the sections you do not need, then save. "
-        "The report is one section per page: capture file summary (with SHA-256), circle, top hosts, top IP pairs with TCP grade, port analysis, protocols, TCP analysis, Expert findings and, if ticked, <b>Cryptography (EC / P-256)</b>.</p>"
+        "The report is one section per page: capture file summary (with SHA-256), circle, top hosts, top IP pairs with TCP grade, port analysis, protocols, TCP analysis, Expert findings and, if ticked, <b>Cryptography and cipher strength</b> (TLS and SSH ratings).</p>"
         "<p style='font-weight: normal;'>The report has a contents page and page numbers. The cover fields "
         "(Company Name, Prepared by, Project, Comments) are set in <b>Settings &rarr; Configure Reports&hellip;</b>; "
         "settings are saved in <code>~/.PacketCircle/settings.ini</code>.</p>"
@@ -3574,12 +3593,14 @@ void MainWindow::fillReportOptions(PcReportOptions &opt)
     opt.version    = QString::fromLatin1(PC_VERSION);
     opt.crypto.clear();
     opt.cryptoScanned = 0;
+    opt.ssh.clear();
     if (opt.include[PCR_CRYPTO] && m_analysisResult) {
         capture_file *cf = (capture_file *)plugin_if_get_capture_file(extract_capture_file, NULL);
         if (cf) {
             QApplication::setOverrideCursor(Qt::WaitCursor);
             QSet<QString> done;
             QHash<QString, int> seenSession;   /* same session seen from both directions */
+            QSet<QString> seenSsh;
             const int kMaxScan = 400;
             for (GList *it = m_analysisResult->pairs; it && opt.cryptoScanned < kMaxScan; it = it->next) {
                 comm_pair_t *p = (comm_pair_t *)it->data;
@@ -3615,6 +3636,10 @@ void MainWindow::fillReportOptions(PcReportOptions &opt)
                         r.sig = QString::fromUtf8(tls->sig_algorithm ? tls->sig_algorithm : "");
                         r.certKey = pcCertKeyText(tls->certificates ? (tls_cert_info_t *)tls->certificates->data : nullptr);
                         r.certSeen = !r.certKey.isEmpty();
+                        if (tls->certificates) {
+                            const tls_cert_info_t *first = (const tls_cert_info_t *)tls->certificates->data;
+                            r.signedWith = QString::fromUtf8(first && first->signed_with ? first->signed_with : "");
+                        }
                         { const tls_cert_info_t *lf = tls->certificates ? (const tls_cert_info_t *)tls->certificates->data : nullptr; r.rsaBits = lf ? lf->key_bits : 0; if (lf && lf->key_curve) r.rsaBits = 0; }
                         r.kexEC = ec.kex_ec; r.certEC = ec.cert_ec; r.sigEC = ec.sig_ec;
                         r.kexP256 = ec.kex_p256; r.certP256 = ec.cert_p256; r.sigP256 = ec.sig_p256;
@@ -3628,6 +3653,26 @@ void MainWindow::fillReportOptions(PcReportOptions &opt)
                             opt.crypto.append(r);
                         } else if (r.port < opt.crypto[found.value()].port) {
                             opt.crypto[found.value()] = r;
+                        }
+                    }
+                    if (tls && tls->ssh_lists[0][0] && tls->ssh_lists[1][0]) {
+                        const PcSshResult res = pcSshNegotiation(tls);
+                        const int clientSide = res.firstIsClient ? 0 : 1, serverSide = 1 - clientSide;
+                        auto shown = [&](int side) {
+                            const bool first = g_strcmp0(tls->ssh_addr[side], p->src_addr) == 0;
+                            return QString::fromUtf8(first ? (p->resolved_src && *p->resolved_src ? p->resolved_src : p->src_addr)
+                                                           : (p->resolved_dst && *p->resolved_dst ? p->resolved_dst : p->dst_addr));
+                        };
+                        PcSshRow s;
+                        s.client = shown(clientSide);
+                        s.server = shown(serverSide);
+                        s.port = (int)tls->ssh_port[serverSide];
+                        s.banner = QString::fromUtf8(tls->ssh_banner[serverSide] ? tls->ssh_banner[serverSide] : "");
+                        s.result = res;
+                        const QString sk = (a < b ? a + "|" + b : b + "|" + a) + ":" + QString::number(s.port);
+                        if (!seenSsh.contains(sk)) {
+                            seenSsh.insert(sk);
+                            opt.ssh.append(s);
                         }
                     }
                     packet_analyzer_free_tls_info(tls);
@@ -8857,15 +8902,40 @@ ConnectionPopup::ConnectionPopup(comm_pair_t *pair, comm_pair_t *reversePair, gb
             if (realProc)
                 for (auto it = procs.begin(); it != procs.end();)
                     it = it.key().startsWith("kernel_task") ? procs.erase(it) : it + 1;
-            if (!procs.isEmpty()) {
-                QStringList items;
-                for (auto it = procs.constBegin(); it != procs.constEnd(); ++it) items << it.key().toHtmlEscaped();
-                QLabel *procLabel = new QLabel(QString("Process: <b>%1</b>").arg(items.join(", ")), this);
-                procLabel->setAlignment(Qt::AlignCenter);
-                procLabel->setWordWrap(true);
-                procLabel->setToolTip("Process on the capturing host that sent or received these packets (from the capture file's process information)");
-                procLabel->setStyleSheet(QString("QLabel { color:%1; font-size:12px; }").arg(textCol));
-                layout->addWidget(procLabel);
+            /* TLS version and process as coloured badges */
+            auto addBadge = [&](const QString &text, const QString &bg, const QString &tip) {
+                QLabel *badge = new QLabel(text, this);
+                badge->setTextFormat(Qt::PlainText);
+                badge->setToolTip(tip);
+                badge->setStyleSheet(QString("QLabel { background:%1; color:white; border-radius:8px;"
+                                             " padding:2px 10px; font-size:11px; font-weight:bold; }").arg(bg));
+                layout->addWidget(badge, 0, Qt::AlignHCenter);
+            };
+
+            const unsigned tls = (pair ? pair->tls_seen : 0) | (reversePair ? reversePair->tls_seen : 0);
+            QStringList versions;
+            if (tls & PC_TLS_SEEN_TLS13) versions << "1.3";
+            if (tls & PC_TLS_SEEN_TLS12) versions << "1.2";
+            if (tls & PC_TLS_SEEN_TLS11) versions << "1.1";
+            if (tls & PC_TLS_SEEN_TLS10) versions << "1.0";
+            if (!versions.isEmpty())
+                addBadge("TLS " + versions.join(" \u00b7 "), "#2563eb",
+                         "TLS version chosen by the server in the handshake");
+            if (tls & PC_TLS_SEEN_SSL30)
+                addBadge("SSL 3.0", "#2563eb", "Version chosen by the server in the handshake");
+            if (versions.isEmpty() && !(tls & PC_TLS_SEEN_SSL30) && (tls & PC_TLS_SEEN_RECORD12))
+                addBadge("TLS 1.2 / 1.3", "#2563eb",
+                         "No Server Hello in the capture; TLS 1.2 and 1.3 records carry the same version");
+
+            const QStringList names = procs.keys();
+            const int shown = qMin((int)names.size(), 4);
+            for (int i = 0; i < shown; i++) {
+                QString text = "Process: " + names[i];
+                if (i == shown - 1 && names.size() > shown)
+                    text += QString("  +%1 more").arg(names.size() - shown);
+                addBadge(text, "#966ee6",
+                         "Process on the capturing host that sent or received these packets "
+                         "(from the capture file's process information)\n" + names.join("\n"));
             }
         }
         if (reversePair) {
@@ -12601,13 +12671,23 @@ void ConnectionPopup::showTlsInfoForRow(int row)
         }
         html += "</table><br>";
 
-        /* Elliptic-curve cryptography: EC use flagged, P-256 highlighted */
+        {
+            const tls_cert_info_t *lf = tls->certificates ? (const tls_cert_info_t *)tls->certificates->data : nullptr;
+            const QString signedWith = tls->sig_algorithm ? QString::fromUtf8(tls->sig_algorithm)
+                                       : QString::fromUtf8(lf && lf->signed_with ? lf->signed_with : "");
+            html += pcStrengthHtml(pc_rate_tls_session(QString::fromUtf8(tls->version ? tls->version : ""),
+                                                       QString::fromUtf8(tls->cipher_suite ? tls->cipher_suite : ""),
+                                                       QString::fromUtf8(tls->kex_group ? tls->kex_group : ""),
+                                                       pcCertKeyText(lf), lf && !lf->key_curve ? lf->key_bits : 0, signedWith),
+                                   headingColor, dimColor);
+        }
+
+        /* Elliptic-curve cryptography: only P-256 is flagged; other curves are listed in grey */
         {
             tls_ec_assessment_t ec;
             packet_analyzer_tls_ec_assess(tls, &ec);
             html += QString("<h3 style='color:%1; margin-bottom:4px;'>Elliptic-Curve Cryptography</h3>").arg(headingColor);
             const QString redBg  = dark ? "#7f1d1d" : "#fee2e2", redFg = dark ? "#fecaca" : "#991b1b";
-            const QString ambBg  = dark ? "#78350f" : "#fef3c7", ambFg = dark ? "#fde68a" : "#92400e";
             const QString greyBg = dark ? "#374151" : "#e5e7eb", greyFg = dark ? "#d1d5db" : "#374151";
             auto badge = [&](const QString &t, const QString &bg, const QString &fg) {
                 return QString("<span style='background:%1; color:%2; padding:2px 8px; font-weight:bold;'>&nbsp;%3&nbsp;</span>")
@@ -12615,12 +12695,12 @@ void ConnectionPopup::showTlsInfoForRow(int row)
             };
             QString verdict;
             if (ec.any_p256)    verdict = badge("P-256 in use", redBg, redFg);
-            else if (ec.any_ec) verdict = badge("EC in use", ambBg, ambFg);
+            else if (ec.any_ec) verdict = badge("EC in use", greyBg, greyFg);
             else                verdict = badge("No elliptic curves seen", greyBg, greyFg);
             html += QString("<p style='margin:2px 0 4px 0;'>%1</p>").arg(verdict);
             auto part = [&](const QString &label, bool isEc, bool isP256, const QString &detail) {
                 QString b = isP256 ? badge("P-256", redBg, redFg)
-                          : isEc   ? badge("EC", ambBg, ambFg)
+                          : isEc   ? badge("EC", greyBg, greyFg)
                                    : badge("no", greyBg, greyFg);
                 return QString("<tr><td style='color:%1;'>%2</td><td>%3</td><td>%4</td></tr>")
                            .arg(dimColor, label, b, detail.toHtmlEscaped());
@@ -17076,6 +17156,21 @@ void ConnectionPopup::showSshInfoForRow(int row)
             si->has_agent_forwarding;
 
         QString html = "<div style='font-family:sans-serif; font-size:13px;'>";
+
+        {   /* what was negotiated, and how hard it would be to break */
+            tls_info_t *neg = packet_analyzer_extract_tls_info(cf, m_pair->src_addr, m_pair->dst_addr,
+                                                               (guint16)rd.port, looksLikeMAC ? TRUE : FALSE);
+            if (neg && neg->ssh_lists[0][0] && neg->ssh_lists[1][0]) {
+                const PcSshResult res = pcSshNegotiation(neg);
+                html += pcStrengthHtml(res.rated, headingColor, dimColor);
+                const bool aead = pc_ssh_is_aead(res.cipher[0]) && pc_ssh_is_aead(res.cipher[1]);
+                auto both = [](const QString *v) { return v[0] == v[1] ? v[0] : v[0] + " / " + v[1]; };
+                html += QString("<p style='color:%1; margin:0 0 8px 0;'>Negotiated: key exchange %2; host key %3; cipher %4; MAC %5.</p>")
+                            .arg(dimColor, res.kex.toHtmlEscaped(), res.hostKey.toHtmlEscaped(), both(res.cipher).toHtmlEscaped(),
+                                 aead ? QStringLiteral("built into the cipher") : both(res.mac).toHtmlEscaped());
+            }
+            packet_analyzer_free_tls_info(neg);
+        }
 
         /* Encryption notice when payload is opaque */
         if (!hasDecryptedData) {

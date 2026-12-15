@@ -671,15 +671,6 @@ void CircleWidget::paintEvent(QPaintEvent *event)
     /* Track which nodes have been drawn to avoid duplicates */
     QSet<QString> drawn_nodes;
 
-    /* Build set of visible (src→dst) keys so we can detect one-way connections */
-    QSet<QString> visibleDirKeys;
-    for (GList *it2 = m_pairs; it2; it2 = it2->next) {
-        comm_pair_t *p2 = (comm_pair_t *)it2->data;
-        if (!p2 || !m_visible_pairs.contains(p2)) continue;
-        visibleDirKeys.insert(QString::fromUtf8(p2->src_addr) + QChar('\x01') +
-                              QString::fromUtf8(p2->dst_addr));
-    }
-
     /* Draw connections and nodes together - nodes colored to match connection */
     for (iter = m_pairs; iter; iter = iter->next) {
         comm_pair_t *pair = (comm_pair_t *)iter->data;
@@ -721,10 +712,8 @@ void CircleWidget::paintEvent(QPaintEvent *event)
         }
 
         if (src_node && dst_node) {
-            /* One-way if no reverse pair is visible */
-            QString revKey = QString::fromUtf8(pair->dst_addr) + QChar('\x01') +
-                             QString::fromUtf8(pair->src_addr);
-            bool isOneway = !visibleDirKeys.contains(revKey);
+            /* One-way if the capture has no reverse traffic (the other direction may be outside the Top N) */
+            bool isOneway = !pair->has_reverse;
             /* Draw connection */
             drawConnection(painter, *src_node, *dst_node, pair, max_volume, is_emphasized, isOneway);
             

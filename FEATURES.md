@@ -311,9 +311,9 @@ The gear icon in the toolbar opens the consolidated settings dialog:
 
 Click **PDF** to open the report dialog: switch between **A4** and **US Legal** and untick the sections you do not need. The report is always the Detailed one.
 
-One section per page: capture facts (with SHA-256), the circle, hosts, IP pairs, ports, protocols, TCP analysis, Expert findings, and an optional **Cryptography (EC / P-256)** section.
+One section per page: capture facts (with SHA-256), the circle, hosts, IP pairs, ports, protocols, TCP analysis, Expert findings, and an optional **Cryptography and cipher strength** section.
 
-The **Cryptography (EC / P-256)** section lists every TLS session with its key exchange, certificate key and signature, and flags elliptic-curve use per connection (P-256 highlighted). It is off by default; tick it in the dialog. Cover fields are set in **Settings → Configure Reports…**. Settings are saved in `~/.PacketCircle/settings.ini`.
+The **Cryptography and cipher strength** section rates every TLS and SSH session (Excellent, Good, Weak, Suspicious, with the reason) and lists every TLS session with its key exchange, certificate key and signature, and flags elliptic-curve use per connection (P-256 highlighted). It is off by default; tick it in the dialog. Cover fields are set in **Settings → Configure Reports…**. Settings are saved in `~/.PacketCircle/settings.ini`.
 
 ---
 

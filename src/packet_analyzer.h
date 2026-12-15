@@ -53,6 +53,15 @@ typedef enum {
     PC_EXPERT_SEV_COUNT
 } pc_expert_sev_t;
 
+/* comm_pair_t.tls_seen: versions chosen by a Server Hello, and whether a TLS 1.2
+ * record was seen (which TLS 1.3 uses too) */
+#define PC_TLS_SEEN_SSL30     0x01
+#define PC_TLS_SEEN_TLS10     0x02
+#define PC_TLS_SEEN_TLS11     0x04
+#define PC_TLS_SEEN_TLS12     0x08
+#define PC_TLS_SEEN_TLS13     0x10
+#define PC_TLS_SEEN_RECORD12  0x20
+
 typedef struct _comm_pair {
     gchar *src_addr;      /* Source address (MAC or IP) - raw, for filter construction */
     gchar *dst_addr;      /* Destination address (MAC or IP) - raw, for filter construction */
@@ -70,6 +79,8 @@ typedef struct _comm_pair {
     gboolean is_mac;      /* TRUE if MAC addresses, FALSE if IP */
     GHashTable *dst_ports; /* Destination port -> port_stats_t* (per-port protocol + count) */
     GHashTable *processes; /* "name\tpid" (gchar*) -> packet count (GUINT_TO_POINTER); local capturing-host process, NULL if the capture has none */
+    guint8 tls_seen;       /* PC_TLS_SEEN_* bits of this direction, 0 = no TLS seen */
+    gboolean has_reverse;  /* the capture also has packets dst -> src, whether or not that pair is shown */
 
     /* --- Wi-Fi monitor mode fields (only populated when is_wifi == TRUE) --- */
     gboolean is_wifi;       /* TRUE if this pair comes from a Wi-Fi monitor capture */
@@ -277,6 +288,7 @@ typedef struct _tls_cert_info {
     gchar *key_algorithm;     /* Public key algorithm, e.g. "id-ecPublicKey", "rsaEncryption" */
     gchar *key_curve;         /* EC named curve, e.g. "secp256r1" (NULL for RSA etc.) */
     guint  key_bits;          /* RSA modulus size in bits (0 if not RSA / not decoded) */
+    gchar *signed_with;       /* certificate signature algorithm, e.g. "sha256WithRSAEncryption" */
 } tls_cert_info_t;
 
 /* TLS connection information extracted from handshake packets */
@@ -294,6 +306,13 @@ typedef struct _tls_info {
     guint handshake_count;    /* Number of TLS handshake packets found */
     guint32 matched_packets;  /* Total packets matching the conversation filter */
     gboolean found;           /* TRUE if any TLS data was found */
+    /* SSH negotiation of the same (address pair, port), for the cipher strength rating.
+     * Side 0 sent from that port, side 1 to it. Lists: kex, host key, cipher c2s, cipher s2c,
+     * MAC c2s, MAC s2c (comma separated, from the first KEXINIT of each side). */
+    gchar  *ssh_lists[2][6];
+    gchar  *ssh_banner[2];
+    guint32 ssh_port[2];      /* source port of each side */
+    gchar  *ssh_addr[2];      /* source address of each side */
 } tls_info_t;
 
 /* Elliptic-curve usage of one TLS session (derived from tls_info_t) */
